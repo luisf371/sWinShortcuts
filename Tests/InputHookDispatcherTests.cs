@@ -587,7 +587,6 @@ public sealed class InputHookDispatcherTests
             AntiAfk =
             {
                 IsEnabled = true,
-                SendMode = AntiAfkSendMode.Background
             }
         };
 

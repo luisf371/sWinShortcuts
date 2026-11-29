@@ -1132,10 +1132,7 @@ public sealed class InputHookService : IInputHookService
                 _runtime.SetActiveProfileReference(profile);
                 RederivePhysicalModifierState();
                 _runtime.SetActiveProfileGeneration(foregroundGeneration);
-                // Retain the game window for Anti-AFK's Background/Forced posting. Necessarily runs
-                // AFTER the profile/generation are published (the lock-free tick already observes
-                // them), which is why the capture's failure path CAS-clears foreign-owned targets
-                // and the tick re-checks ownership per step.
+                // Capture after publishing the profile and generation so the tick can verify ownership.
                 _antiAfk.CaptureForegroundTarget(profile);
                 changed = true;
 
@@ -1221,6 +1218,7 @@ public sealed class InputHookService : IInputHookService
             var notify = false;
             lock (_profileLock)
             {
+                _antiAfk.ReleaseOwnedBy(profile);
                 if (ReferenceEquals(_runtime.ActiveProfile, profile))
                 {
                     if (windows)
@@ -1247,7 +1245,6 @@ public sealed class InputHookService : IInputHookService
             }
 
             _autoRun.ReleaseOwnedBy(profile);
-            _antiAfk.ReleaseOwnedBy(profile);
             if (_rapidFire.ReleaseOwnedBy(profile))
             {
                 RaiseRapidFireArmChanged();
@@ -1315,12 +1312,7 @@ public sealed class InputHookService : IInputHookService
             RaiseRapidFireArmChanged();
         }
 
-        // Anti-AFK's retained background target: released ONLY on the identity/removal/master-disable
-        // boundaries (and the hard-deactivation branch above). ProfileChangeKind.AntiAfk is
-        // deliberately EXCLUDED — the Mode dropdown and interval edits raise that kind, those
-        // settings are read live by the tick, and the target is recaptured only on activation, so
-        // releasing here would make a just-selected Background/Forced mode inert until the game is
-        // refocused.
+        // Keep the captured target through Anti-AFK settings edits because the tick reads them live.
         if ((changeKind & (ProfileChangeKind.Removed | ProfileChangeKind.Identity)) != 0 ||
             ((changeKind & ProfileChangeKind.Master) != 0 && !profile.IsEnabled))
         {
@@ -1568,7 +1560,7 @@ public sealed class InputHookService : IInputHookService
         if ((uint)vkCode >= 256 || (!isKeyDown && !isKeyUp)) return false;
         CompletePendingMacroRecovery();
         var previous = _macroPhysical.KeyState(vkCode);
-        _antiAfk.NotePhysicalKeyboardActivity(Stopwatch.GetTimestamp());
+        _antiAfk.NotePhysicalKeyboardActivity(Stopwatch.GetTimestamp(), vkCode, flags);
         // An accidental Win during a remapped Caps 2x hold would open Start (focus leaves before the
         // closing tap) or turn that tap into Win+key. Swallowed pairs never reach macros or features.
         if (CapsHoldWinKeyBlocker.IsWinKey(vkCode) &&

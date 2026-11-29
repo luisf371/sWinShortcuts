@@ -139,8 +139,7 @@ internal static class ProfilePersistenceSnapshot
         return new AntiAfkSettings
         {
             IsEnabled = source.IsEnabled,
-            IntervalMinutes = source.IntervalMinutes,
-            SendMode = source.SendMode
+            IntervalMinutes = source.IntervalMinutes
         };
     }
 

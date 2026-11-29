@@ -1088,7 +1088,7 @@
                                                           Margin="0"
                                                           VerticalAlignment="Center" />
                                                 <TextBlock Style="{StaticResource InfoIconStyle}"
-                                                           ToolTip="Prevents idle kicks by sending WASD tap — but ONLY after your KEYBOARD has been genuinely inactive for the set interval (mouse movement does NOT reset it). Any real keypress resets the timer, so it never fires while you're actively playing, and whether it needs the game focused depends on the Mode setting."
+                                                           ToolTip="Prevents idle kicks by sending a short WASD tap once the game has gone the set interval without a key press. Typing in other apps, Alt+Tab, and mouse input do not reset the timer."
                                                            ToolTipService.InitialShowDelay="0"
                                                            ToolTipService.Placement="Right" />
                                             </StackPanel>
@@ -1107,7 +1107,7 @@
                                                     <TextBlock Text="Interval (min)"
                                                                VerticalAlignment="Center" />
                                                     <TextBlock Style="{StaticResource InfoIconStyle}"
-                                                               ToolTip="How long the keyboard must be genuinely inactive before the WASD tap fires. Mouse movement does NOT reset the timer; any real keypress does. With Foreground or Background this is the idle wait; Forced fires on this timer regardless of activity."
+                                                               ToolTip="How long the game must go without a key press before the WASD tap fires. Only keys pressed while the game is focused count. Alt, the Windows key, and keys pressed while holding Alt do not."
                                                                ToolTipService.InitialShowDelay="0"
                                                                ToolTipService.Placement="Right" />
                                                 </StackPanel>
@@ -1137,26 +1137,7 @@
                                                         Width="70"
                                                         HorizontalAlignment="Right" />
                                             </Grid>
-                                            <Grid Margin="0,0,0,8">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="140" />
-                                                    <ColumnDefinition Width="*" />
-                                                </Grid.ColumnDefinitions>
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <TextBlock Text="Mode"
-                                                               VerticalAlignment="Center" />
-                                                    <TextBlock Style="{StaticResource InfoIconStyle}"
-                                                               ToolTip="Foreground: taps the keys only after you've gone AFK and the game is the focused window (classic behavior). Background: waits for the same AFK time, but sends the keys straight to the game window even while it's in the background. Forced: no AFK wait at all — sends the keys on the timer every interval, even while you're actively using your keyboard. Background and Forced are experimental: many games ignore input sent to an unfocused window, so test them before relying on them."
-                                                               ToolTipService.InitialShowDelay="0"
-                                                               ToolTipService.Placement="Right" />
-                                                </StackPanel>
-                                                <ComboBox Grid.Column="1"
-                                                          HorizontalAlignment="Left"
-                                                          Width="180"
-                                                          ItemsSource="{Binding DataContext.AntiAfkSendModes, ElementName=RootWindow}"
-                                                          SelectedItem="{Binding AntiAfkSendMode, Mode=TwoWay}" />
-                                            </Grid>
-                                            <TextBlock Text="Foreground and Background only trigger after real KEYBOARD inactivity (mouse movement does not reset it). Forced ignores inactivity and fires on the timer. Background and Forced send straight to the game window so they can work while the game is unfocused, if the game accepts that input."
+                                            <TextBlock Text="While the game is focused, the tap is sent as normal input. While you use other apps, it goes straight to the game window, which some games ignore."
                                                        TextWrapping="Wrap"
                                                        Margin="0,10,0,0"
                                                        FontSize="11"

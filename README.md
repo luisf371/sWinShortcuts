@@ -82,10 +82,11 @@ moment that program comes to the foreground.
   mouse button is held, with configurable delay, Hold/Toggle modes, and an optional Early
   Cancel trigger to cancel instantly (only the successful cancel press is blocked; later
   presses pass through until the next aim — releasing and pressing right mouse re-arms it).
-- **Anti-AFK** — sends a short WASD ripple at a set interval (1–15 min). **Foreground**
-  and **Background** modes require keyboard inactivity; any keypress resets that idle
-  timer. **Forced** mode sends to the game window without waiting for keyboard inactivity,
-  while respecting the configured interval.
+- **Anti-AFK** — sends a short WASD ripple once the game has gone the set interval (1–15 min)
+  without a key press. Only keys pressed while the game is focused count, so typing in other
+  apps or Alt+Tab does not delay it. While the game is focused, the ripple is sent as normal
+  input. While it is in the background, it goes straight to the game window, if the game
+  accepts that.
 - **Crosshair overlay** — puts a custom crosshair in the center of the screen: use the
   bundled one or your own image. Can hide automatically while you aim. Each profile has
   **Offset X/Y** sliders (−500 to +500 physical pixels; positive X moves right, positive Y

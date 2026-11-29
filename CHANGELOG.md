@@ -18,6 +18,15 @@ All notable changes, new features, improvements, and bug fixes for **sWinShortcu
 - **Recorded Mouse Clicks**: a click you record now appears as a **Move** followed by one **Mouse click** step, the same as an added click. Before, it appeared as a **Move**, then separate Mouse down, Wait, **Move** and Mouse up rows.
   - The cursor can move up to 4 px between the press and the release and still record as a click. A drag keeps a **Move** to where you released it.
   - Recordings made before this change keep their extra **Move** row. Delete that row and the click shows as one step.
+- **Anti-AFK**: Anti-AFK now counts only key presses made while the game is focused, so typing in other apps no longer holds back the WASD taps.
+  - While you use other apps, the taps go straight to the game window. Games that ignore input sent to an unfocused window are not affected.
+  - While the game is focused, the taps are sent as normal input, as **Foreground** mode did.
+  - Alt, the Windows key, and keys pressed while holding Alt, such as Alt+Tab, do not count, so switching away keeps the idle time you already built up in the game.
+  - A game you just started waits a full interval, so Anti-AFK no longer taps on its loading screen after the PC sat idle.
+
+### Removed
+- **Anti-AFK Mode**: the **Mode** setting and its **Foreground**, **Background**, and **Forced** options are gone. Every profile uses the behavior above.
+  - Saved profiles load as before. Their old Mode value is ignored.
 
 ## November 25, 2026
 

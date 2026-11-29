@@ -13,15 +13,13 @@ namespace sWinShortcuts.Services.Input;
 /// Anti-AFK's timer is only a producer. Each callback fails closed at the runtime, lifecycle,
 /// profile, foreground, and Auto-Run boundaries before enqueueing. The executor calls the same
 /// component as a per-step lock-free guard, so a started step always releases but later steps abort.
-/// Foreground SendMode keeps that exact path; Background/Forced instead post the WASD taps straight
-/// to a PID-validated window of the profile's executable (never SendInput), using a target retained
-/// from the profile's last activation and snapshotted once per tick so the gates and the posted
-/// ripple always evaluate the same owner.
+/// The timer enqueues a WASD ripple while the game is focused and posts to the retained game
+/// window while it is in the background.
 /// </summary>
 internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
 {
     /// <summary>
-    /// The retained game window a Background/Forced ripple posts to. Captured when the owning
+    /// The game window that receives posted taps while unfocused. Captured when the owning
     /// profile activates (focus gained), kept after focus is lost, and revalidated (window => PID)
     /// before every posted DOWN. Single slot, last-focused-game-wins.
     /// </summary>
@@ -48,7 +46,11 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
     private Timer? _timer;
     private int _tickRunning;
     private uint _lastFireTick;
-    private long _lastPhysicalKeyboardTick;
+    private const int VK_LMENU = 0xA4;
+    private const int VK_RMENU = 0xA5;
+
+    // Last key press the game could have counted as play, made while it was the published foreground.
+    private long _lastGameKeyTick;
     private int _diagnosticTicks;
     private long _lifecycleGeneration;
     private volatile bool _started;
@@ -79,7 +81,6 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
         _transport = transport ?? new NativeAutoRunTransport();
         _timestamp = timestamp ?? Stopwatch.GetTimestamp;
         _tickCount = tickCount ?? (() => unchecked((uint)Environment.TickCount));
-        _lastPhysicalKeyboardTick = _timestamp();
         _lastFireTick = _tickCount();
     }
 
@@ -89,7 +90,6 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0 || _runtime.IsDisposed, this);
             if (_started) return;
-            _lastPhysicalKeyboardTick = _timestamp();
             _lastFireTick = _tickCount();
             var generation = Interlocked.Increment(ref _lifecycleGeneration);
             _started = true;
@@ -163,6 +163,11 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
 
             // Last-focused-game-wins: a plain publish overwrites whatever was stored. A racing
             // release compares against its observed reference, so it can never erase this capture.
+            // A new game process starts its own idle time, so it does not tap on its loading screen.
+            if (Volatile.Read(ref _retainedTarget)?.ProcessId != snapshot.ProcessId)
+            {
+                Volatile.Write(ref _lastGameKeyTick, _timestamp());
+            }
             Volatile.Write(ref _retainedTarget, new AntiAfkTarget(profile, window, snapshot.ProcessId));
             Log($"Anti-AFK background target captured: hwnd=0x{window.ToInt64():X} pid={snapshot.ProcessId}");
             return;
@@ -207,8 +212,22 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
         }
     }
 
-    internal void NotePhysicalKeyboardActivity(long timestamp) =>
-        Volatile.Write(ref _lastPhysicalKeyboardTick, timestamp);
+    internal void NotePhysicalKeyboardActivity(long timestamp, int vkCode, uint flags)
+    {
+        if (!IsIgnoredForGameIdle(vkCode, flags)
+            && Volatile.Read(ref _retainedTarget) is { } target
+            && _runtime.ForegroundIdentity?.ProcessId == target.ProcessId)
+        {
+            Volatile.Write(ref _lastGameKeyTick, timestamp);
+        }
+    }
+
+    // Releases, Alt, Win, and keys pressed with Alt held, such as Alt+Tab, surround a window switch.
+    // The game may not count them as play, so they must not restart its timer.
+    private static bool IsIgnoredForGameIdle(int vkCode, uint flags) =>
+        (flags & (uint)(NativeMethods.KbdLlFlags.LLKHF_UP | NativeMethods.KbdLlFlags.LLKHF_ALTDOWN)) != 0
+        || vkCode is VK_LMENU or VK_RMENU
+        || CapsHoldWinKeyBlocker.IsWinKey(vkCode);
 
     internal void Tick() => Tick(Volatile.Read(ref _lifecycleGeneration), requireStarted: false);
 
@@ -235,7 +254,7 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
             && command.ExpectedProfile is { IsEnabled: true } profile
             && profile.AntiAfk.IsEnabled
             && _runtime.ProfileInputGenerationIsCurrent(profile, command.ForegroundGeneration)
-            && ForegroundMatches(profile, command.ForegroundGeneration);
+            && ForegroundMatches(profile, command.ForegroundGeneration, Volatile.Read(ref _retainedTarget));
     }
 
     public void Dispose()
@@ -273,38 +292,21 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
                 return;
             }
 
-            // Snapshot the retained target ONCE, before any gating: the background branch below
-            // evaluates its owner's mode, idle gate, and cadence against this same snapshot and
-            // posts to it, so a capture swap racing the tick can never apply one profile's gating
-            // semantics to another profile's window (the per-step target-identity check aborts
-            // anything still in flight after a swap).
+            // Use the same retained target for the idle check and the ripple.
             var target = Volatile.Read(ref _retainedTarget);
 
-            // Resolve the governing profile. The ACTIVE profile wins when it can run Anti-AFK;
-            // otherwise Background/Forced fall back to the snapshotted target's owner — the game
-            // being unfocused is the normal Background case, and its IsEnabled/AntiAfk/SendMode
-            // are re-read live on every use below. Foreground hard-bails: with no active profile
-            // there is nothing to foreground-match against (the browser-leak guard).
-            var activeProfile = _runtime.ActiveProfile;
-            Profile? profile;
-            if (activeProfile is { IsEnabled: true } candidate && candidate.AntiAfk.IsEnabled)
-            {
-                profile = candidate;
-            }
-            else if (target?.Profile is { IsEnabled: true } owner
-                && owner.AntiAfk.IsEnabled
-                && owner.AntiAfk.SendMode != AntiAfkSendMode.Foreground)
-            {
-                profile = owner;
-            }
-            else
-            {
-                profile = null;
-            }
-
-            if (profile is null)
+            // One mode: the retained game's profile governs. While it is focused the ripple goes through
+            // SendInput; in the background it is posted, because SendInput would type into the focused app.
+            if (target is null || target.Profile is not { IsEnabled: true } owner || !owner.AntiAfk.IsEnabled)
             {
                 if (logReason) Log("Anti-AFK skip: profile unavailable or disabled");
+                return;
+            }
+            // Activation publishes a new profile before its capture runs. Stay silent until it owns the slot.
+            var active = _runtime.ActiveProfile;
+            if (active is not null && !ReferenceEquals(active, owner))
+            {
+                if (logReason) Log("Anti-AFK skip: background target owner superseded");
                 return;
             }
             if (_autoRun.IsActive)
@@ -314,23 +316,12 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
             }
 
             var now = _tickCount();
-            if (profile.AntiAfk.SendMode == AntiAfkSendMode.Foreground)
-            {
-                var foregroundIntervalMs = (uint)(Math.Clamp(profile.AntiAfk.IntervalMinutes, 1, 15) * 60_000);
-                var foregroundIdleMs = (_timestamp() - Volatile.Read(ref _lastPhysicalKeyboardTick)) * TickToMilliseconds;
-                // Foreground keeps the dual idle+cadence gate: the ripple waits for real keyboard
-                // inactivity AND fires at most once per interval.
-                if (foregroundIdleMs < foregroundIntervalMs
-                    || unchecked(now - _lastFireTick) < foregroundIntervalMs)
-                {
-                    return;
-                }
+            var intervalMs = (uint)(Math.Clamp(owner.AntiAfk.IntervalMinutes, 1, 15) * 60_000);
+            var idleMs = (_timestamp() - Volatile.Read(ref _lastGameKeyTick)) * TickToMilliseconds;
+            if (idleMs < intervalMs || unchecked(now - _lastFireTick) < intervalMs) return;
 
-                TickForeground(profile, generation, requireStarted, now, logReason);
-                return;
-            }
-
-            FireBackgroundRipple(target, generation, requireStarted, now, logReason);
+            if (active is null) FireBackgroundRipple(target, generation, requireStarted, now);
+            else TickForeground(owner, target, generation, requireStarted, now, logReason);
         }
         finally
         {
@@ -338,12 +329,11 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
         }
     }
 
-    // The unchanged Foreground (SendInput) path: live foreground HWND/PID verified, WASD sequence
-    // enqueued on the FIFO executor via the Auto-Run arbitration.
-    private void TickForeground(Profile profile, long generation, bool requireStarted, uint now, bool logReason)
+    // Verify the live foreground before enqueueing through Auto-Run arbitration.
+    private void TickForeground(Profile profile, AntiAfkTarget target, long generation, bool requireStarted, uint now, bool logReason)
     {
         var foregroundGeneration = _runtime.ActiveProfileGeneration;
-        if (!ForegroundMatches(profile, foregroundGeneration))
+        if (!ForegroundMatches(profile, foregroundGeneration, target))
         {
             if (logReason) Log("Anti-AFK skip: foreground is not the active game");
             return;
@@ -377,56 +367,10 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
         }
     }
 
-    // Background/Forced: post the WASD ripple straight to the retained game window. Never SendInput,
-    // never the executor — so it is structurally impossible for these modes to type into whatever app
-    // currently has focus. Runs only on this timer (pool) thread; no sleeps are taken under any lock.
-    // The mode, idle, and cadence gates below evaluate the tick's TARGET SNAPSHOT — the same target
-    // the loop posts to — so gating and dispatch can never disagree about whose window and whose
-    // interval semantics apply.
-    private void FireBackgroundRipple(
-        AntiAfkTarget? target,
-        long generation,
-        bool requireStarted,
-        uint now,
-        bool logReason)
+    // Post the ripple to the retained window on the timer thread.
+    private void FireBackgroundRipple(AntiAfkTarget target, long generation, bool requireStarted, uint now)
     {
-        if (target is null)
-        {
-            if (logReason) Log("Anti-AFK skip: background target unavailable");
-            return;
-        }
-
-        // The ripple is committed to this target/owner/mode trio; the owner's settings govern.
         var owner = target.Profile;
-        var mode = owner.AntiAfk.SendMode;
-        if (mode == AntiAfkSendMode.Foreground)
-        {
-            // The owner's live mode no longer selects a posted ripple (edited mid-tick); its next
-            // tick takes the Foreground path instead.
-            return;
-        }
-
-        // Ownership gate: activation publishes the new ActiveProfile BEFORE its capture runs, and
-        // this tick takes no lock — a different enabled active profile means that profile's own
-        // settings govern and the retained target must stay silent. null (game unfocused — the
-        // normal Background case) and owner (game focused) both pass.
-        var active = _runtime.ActiveProfile;
-        if (active is not null && !ReferenceEquals(active, owner))
-        {
-            if (logReason) Log("Anti-AFK skip: background target owner superseded");
-            return;
-        }
-
-        var intervalMs = (uint)(Math.Clamp(owner.AntiAfk.IntervalMinutes, 1, 15) * 60_000);
-        var keyboardIdleMs = (_timestamp() - Volatile.Read(ref _lastPhysicalKeyboardTick)) * TickToMilliseconds;
-        var sinceLastFireMs = unchecked(now - _lastFireTick);
-        // Forced skips the keyboard-idle gate (fires on the timer regardless of activity); the
-        // since-last-fire cadence gate applies to every mode so each interval fires exactly once.
-        // Both are read from the SNAPSHOT owner — a target captured for a different profile
-        // mid-tick must never fire under this profile's already-passed gates.
-        if (mode != AntiAfkSendMode.Forced && keyboardIdleMs < intervalMs) return;
-        if (sinceLastFireMs < intervalMs) return;
-
         var sentAny = false;
         try
         {
@@ -439,7 +383,7 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
                 // the asynchronous activation worker has not published the new active profile
                 // yet, and the previous game must not keep receiving the ripple through that
                 // window.
-                if (!CanPostBackgroundStep(target, owner, mode, generation, requireStarted)) break;
+                if (!CanPostBackgroundStep(target, owner, generation, requireStarted)) break;
 
                 if (!TargetStillValid(target))
                 {
@@ -456,17 +400,17 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
                 try
                 {
                     // Arbitration can wait behind Auto-Run's lock. Recheck every live guard after
-                    // acquiring it so a concurrent disable, mode/owner change, or recapture cannot
+                    // acquiring it so a concurrent disable, owner change, or recapture cannot
                     // leak one stale DOWN through that wait window.
                     if (!TargetStillValid(target))
                     {
                         ReleaseInvalidTarget(target);
                         break;
                     }
-                    if (!CanPostBackgroundStep(target, owner, mode, generation, requireStarted)) break;
+                    if (!CanPostBackgroundStep(target, owner, generation, requireStarted)) break;
 
                     downPosted = PostTapToWindow(target, step.Key, isDown: true,
-                        mode, generation, requireStarted, out var attempted);
+                        generation, requireStarted, out var attempted);
                     if (!downPosted)
                     {
                         if (attempted && !ReferenceEquals(_reportedPostFailureTarget, target))
@@ -487,7 +431,7 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
                     try
                     {
                         if (downPosted) PostTapToWindow(target, step.Key, isDown: false,
-                            mode, generation, requireStarted, out _);
+                            generation, requireStarted, out _);
                     }
                     catch (Exception ex)
                     {
@@ -510,16 +454,13 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
         if (sentAny)
         {
             _lastFireTick = now;
-            Log(mode == AntiAfkSendMode.Forced
-                ? "Anti-AFK queued WASD ripple (forced)"
-                : "Anti-AFK queued WASD ripple (background)");
+            Log("Anti-AFK queued WASD ripple (background)");
         }
     }
 
     private bool CanPostBackgroundStep(
         AntiAfkTarget target,
         Profile owner,
-        AntiAfkSendMode mode,
         long generation,
         bool requireStarted)
     {
@@ -530,21 +471,22 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
             || !_runtime.ProfileInputGenerationIsCurrent()
             || owner is not { IsEnabled: true }
             || !owner.AntiAfk.IsEnabled
-            || owner.AntiAfk.SendMode != mode
             || !ReferenceEquals(Volatile.Read(ref _retainedTarget), target))
         {
             return false;
         }
 
-        var active = _runtime.ActiveProfile;
-        return active is null || ReferenceEquals(active, owner);
+        return _runtime.ActiveProfile is null;
     }
 
-    private bool ForegroundMatches(Profile profile, long generation)
+    private bool ForegroundMatches(Profile profile, long generation, AntiAfkTarget? target)
     {
         var snapshot = _runtime.ForegroundIdentity;
         if (snapshot is null || snapshot.Generation != generation
-            || !string.Equals(snapshot.Executable, profile.NormalizedExecutable, StringComparison.OrdinalIgnoreCase))
+            || !string.Equals(snapshot.Executable, profile.NormalizedExecutable, StringComparison.OrdinalIgnoreCase)
+            // SendInput needs the captured game itself: a restarted copy waits for its own capture,
+            // and a released target, such as after a session lock, stops queued taps.
+            || target is null || !ReferenceEquals(target.Profile, profile) || target.ProcessId != snapshot.ProcessId)
         {
             return false;
         }
@@ -586,7 +528,7 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
     // hook/dispatcher thread — the Anti-AFK tick is a System.Threading.Timer pool callback, so this
     // always runs onBackgroundThread semantics.
     private bool PostTapToWindow(AntiAfkTarget target, Key key, bool isDown,
-        AntiAfkSendMode mode, long generation, bool requireStarted, out bool attempted)
+        long generation, bool requireStarted, out bool attempted)
     {
         attempted = false;
         if (isDown && _runtime.IsDisposed) return false;
@@ -629,7 +571,7 @@ internal sealed class AntiAfkStateMachine : IInputCommandGuard, IDisposable
             attached = willAttach && _transport.AttachThreadInput(currentThread, targetThread, true);
             _transport.GetWindowThreadProcessId(hwnd, out actualPid);
             if (actualPid != target.ProcessId) return false;
-            if (isDown && !CanPostBackgroundStep(target, target.Profile, mode, generation, requireStarted))
+            if (isDown && !CanPostBackgroundStep(target, target.Profile, generation, requireStarted))
                 return false;
             attempted = true;
             var posted = _transport.PostMessage(hwnd, message, (IntPtr)vk, lParam);

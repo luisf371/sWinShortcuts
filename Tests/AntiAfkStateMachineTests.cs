@@ -12,7 +12,7 @@ namespace Tests;
 public sealed class AntiAfkStateMachineTests
 {
     [Fact]
-    public void Tick_ForcedPostDenied_LogsAccessDeniedAndStopsRipple()
+    public void Tick_PostDenied_LogsAccessDeniedAndStopsRipple()
     {
         long timestamp = 0;
         uint tick = 0;
@@ -23,10 +23,10 @@ public sealed class AntiAfkStateMachineTests
             logger);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Forced;
             machine.CaptureForegroundTarget(profile);
             DeactivateAndUnfocus(runtime, transport);
             transport.FailNextPost(error: 5);
+            timestamp = Stopwatch.Frequency * 60;
             tick = 60_000;
 
             machine.Tick();
@@ -53,9 +53,10 @@ public sealed class AntiAfkStateMachineTests
     {
         long timestamp = 0;
         uint tick = 0;
-        var (machine, queue, _, _, _, _) = CreateMachine(() => timestamp, () => tick);
+        var (machine, queue, _, _, profile, _) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
+            machine.CaptureForegroundTarget(profile);
             timestamp = Stopwatch.Frequency * 60;
             tick = 60_000;
 
@@ -72,9 +73,10 @@ public sealed class AntiAfkStateMachineTests
     {
         long timestamp = 0;
         uint tick = uint.MaxValue - 30_000;
-        var (machine, queue, _, _, _, _) = CreateMachine(() => timestamp, () => tick);
+        var (machine, queue, _, _, profile, _) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
+            machine.CaptureForegroundTarget(profile);
             timestamp = Stopwatch.Frequency * 60;
             tick = unchecked(tick + 60_000);
 
@@ -89,9 +91,10 @@ public sealed class AntiAfkStateMachineTests
     {
         long timestamp = 0;
         uint tick = 0;
-        var (machine, queue, transport, _, _, _) = CreateMachine(() => timestamp, () => tick);
+        var (machine, queue, transport, _, profile, _) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
+            machine.CaptureForegroundTarget(profile);
             timestamp = Stopwatch.Frequency * 60;
             tick = 60_000;
             transport.BlockForegroundReads = true;
@@ -122,6 +125,7 @@ public sealed class AntiAfkStateMachineTests
         var (machine, queue, transport, autoRun, profile, _) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
+            machine.CaptureForegroundTarget(profile);
             timestamp = Stopwatch.Frequency * 60;
             tick = 60_000;
             profile.AutoRun.IsEnabled = true;
@@ -145,8 +149,10 @@ public sealed class AntiAfkStateMachineTests
         }
     }
 
-    [Fact]
-    public void SequenceGuard_ForegroundChangesAfterFirstDown_ReleasesCurrentStepAndAbortsRest()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SequenceGuard_ContextChangesAfterFirstDown_ReleasesCurrentStepAndAbortsRest(bool releaseTarget)
     {
         long timestamp = 0;
         uint tick = 0;
@@ -167,6 +173,7 @@ public sealed class AntiAfkStateMachineTests
             transport,
             () => timestamp,
             () => tick);
+        machine.CaptureForegroundTarget(profile);
         executor.Start();
 
         try
@@ -176,7 +183,8 @@ public sealed class AntiAfkStateMachineTests
             machine.Tick();
             Assert.True(sender.DownEntered.Wait(TimeSpan.FromSeconds(2)));
 
-            runtime.SetForegroundIdentity((IntPtr)200, 9, profile.NormalizedExecutable, 2);
+            if (releaseTarget) machine.ReleaseForegroundTarget();
+            else runtime.SetForegroundIdentity((IntPtr)200, 9, profile.NormalizedExecutable, 2);
             sender.ReleaseDown.Set();
             Assert.True(SpinWait.SpinUntil(() => sender.Transitions.Count == 2, TimeSpan.FromSeconds(2)));
 
@@ -194,17 +202,16 @@ public sealed class AntiAfkStateMachineTests
         }
     }
 
-    // ==================== Background / Forced send modes ====================
+    // ==================== Background posting ====================
 
     [Fact]
-    public void Tick_BackgroundMode_ProfileDeactivated_PostsWasdDirectlyToGameWindow()
+    public void Tick_ProfileDeactivated_PostsWasdDirectlyToGameWindow()
     {
         long timestamp = 0;
         uint tick = 0;
         var (machine, queue, transport, _, profile, runtime) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profile);
             DeactivateAndUnfocus(runtime, transport);
             timestamp = Stopwatch.Frequency * 60;
@@ -219,14 +226,13 @@ public sealed class AntiAfkStateMachineTests
     }
 
     [Fact]
-    public void Tick_BackgroundMode_SameProcessChildExists_PostsToChildWindow()
+    public void Tick_BackgroundTarget_SameProcessChildExists_PostsToChildWindow()
     {
         long timestamp = 0;
         uint tick = 0;
         var (machine, _, transport, _, profile, runtime) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Background;
             transport.ChildWindow = (IntPtr)101;
             transport.ProcessIds[transport.ChildWindow] = 7;
             machine.CaptureForegroundTarget(profile);
@@ -241,17 +247,16 @@ public sealed class AntiAfkStateMachineTests
     }
 
     [Fact]
-    public void Tick_BackgroundMode_KeyboardStillActive_DoesNotPost()
+    public void Tick_KeyInFocusedGame_DoesNotTap()
     {
         long timestamp = 0;
         uint tick = 0;
-        var (machine, queue, transport, _, profile, runtime) = CreateMachine(() => timestamp, () => tick);
+        var (machine, queue, transport, _, profile, _) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profile);
-            DeactivateAndUnfocus(runtime, transport);
-            // Keyboard idle is 0 (timestamp never advanced); only the cadence clock moved.
+            machine.NotePhysicalKeyboardActivity(Stopwatch.Frequency * 50, 0x57, 0);
+            timestamp = Stopwatch.Frequency * 60;
             tick = 60_000;
 
             machine.Tick();
@@ -262,28 +267,30 @@ public sealed class AntiAfkStateMachineTests
     }
 
     [Fact]
-    public void Tick_ForcedMode_KeyboardActive_PostsOnTimer()
+    public void Tick_TypingInOtherApps_DoesNotDelayRipple()
     {
         long timestamp = 0;
         uint tick = 0;
         var (machine, queue, transport, _, profile, runtime) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Forced;
             machine.CaptureForegroundTarget(profile);
-            DeactivateAndUnfocus(runtime, transport);
+            timestamp = Stopwatch.Frequency * 45;
+            tick = 45_000;
+            SwitchToBrowser(runtime, transport);
+            machine.NotePhysicalKeyboardActivity(Stopwatch.Frequency * 59, 0x41, 0);
+            timestamp = Stopwatch.Frequency * 60;
             tick = 60_000;
 
             machine.Tick();
 
-            // Forced skips the keyboard-idle gate: the ripple fires on the timer regardless.
             AssertWasdRipple(transport.Posts.ToArray(), expectedWindow: (IntPtr)100);
             Assert.Empty(queue.Commands);
         }
     }
 
     [Fact]
-    public void Tick_ForegroundMode_GameUnfocused_NeitherPostsNorEnqueues()
+    public void Tick_AltTabAway_KeepsGameIdleTime()
     {
         long timestamp = 0;
         uint tick = 0;
@@ -291,38 +298,76 @@ public sealed class AntiAfkStateMachineTests
         using (machine)
         {
             machine.CaptureForegroundTarget(profile);
-            DeactivateAndUnfocus(runtime, transport);
-            timestamp = Stopwatch.Frequency * 60;
-            tick = 60_000;
+            timestamp = Stopwatch.Frequency * 40;
+            tick = 40_000;
+            machine.NotePhysicalKeyboardActivity(timestamp, 0xA4, 0);
+            machine.NotePhysicalKeyboardActivity(timestamp, 0x10, (uint)NativeMethods.KbdLlFlags.LLKHF_ALTDOWN);
+            machine.NotePhysicalKeyboardActivity(timestamp, 0x09, (uint)NativeMethods.KbdLlFlags.LLKHF_ALTDOWN);
+            machine.NotePhysicalKeyboardActivity(timestamp, 0x09, (uint)NativeMethods.KbdLlFlags.LLKHF_UP);
+            machine.NotePhysicalKeyboardActivity(timestamp, 0x5B, 0);
+            SwitchToBrowser(runtime, transport);
 
+            timestamp = Stopwatch.Frequency * 59;
+            tick = 59_000;
             machine.Tick();
-
-            // Browser-leak regression guard: Foreground mode with the game unfocused must stay
-            // completely silent — no window posts and no SendInput sequence.
             Assert.Empty(transport.Posts);
             Assert.Empty(queue.Commands);
+
+            timestamp = Stopwatch.Frequency * 60;
+            tick = 60_000;
+            machine.Tick();
+            AssertWasdRipple(transport.Posts.ToArray(), expectedWindow: (IntPtr)100);
         }
     }
 
     [Fact]
-    public void Tick_ForegroundToBackgroundLiveSwitch_FiresWithoutRefocus()
+    public void Tick_NewGameSession_StartsFreshIdle_SameSessionKeepsIt()
     {
         long timestamp = 0;
         uint tick = 0;
-        var (machine, _, transport, _, profile, runtime) = CreateMachine(() => timestamp, () => tick);
+        var (machine, queue, transport, _, profileA, runtime) = CreateMachine(() => timestamp, () => tick);
+        var profileB = CreateOtherProfile();
         using (machine)
         {
-            // Capture while Foreground is selected, then deactivate, THEN flip the mode — the exact
-            // live-edit path behind ProfileChangeKind.AntiAfk, which must NOT release the target.
-            machine.CaptureForegroundTarget(profile);
-            DeactivateAndUnfocus(runtime, transport);
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Background;
-            timestamp = Stopwatch.Frequency * 60;
-            tick = 60_000;
-
+            timestamp = Stopwatch.Frequency * 120;
+            tick = 120_000;
+            machine.CaptureForegroundTarget(profileA);
             machine.Tick();
+            Assert.Empty(queue.Commands);
 
-            AssertWasdRipple(transport.Posts.ToArray(), expectedWindow: (IntPtr)100);
+            timestamp = Stopwatch.Frequency * 160;
+            tick = 160_000;
+            SwitchToBrowser(runtime, transport);
+
+            // Same process, so the idle time carries on.
+            timestamp = Stopwatch.Frequency * 170;
+            tick = 170_000;
+            transport.ForegroundWindow = (IntPtr)100;
+            runtime.SetForegroundIdentity((IntPtr)100, 7, profileA.NormalizedExecutable, 3);
+            runtime.SetActiveProfile(profileA, 3);
+            machine.CaptureForegroundTarget(profileA);
+
+            timestamp = Stopwatch.Frequency * 180;
+            tick = 180_000;
+            machine.Tick();
+            Assert.Single(queue.Commands);
+
+            // A new process starts a fresh idle timer.
+            timestamp = Stopwatch.Frequency * 250;
+            tick = 250_000;
+            transport.ProcessIds[(IntPtr)200] = 9;
+            transport.ForegroundWindow = (IntPtr)200;
+            runtime.SetForegroundIdentity((IntPtr)200, 9, profileB.NormalizedExecutable, 4);
+            runtime.SetActiveProfile(profileB, 4);
+            machine.CaptureForegroundTarget(profileB);
+            machine.Tick();
+            Assert.Single(queue.Commands);
+
+            timestamp = Stopwatch.Frequency * 310;
+            tick = 310_000;
+            machine.Tick();
+            Assert.Equal(2, queue.Commands.Count);
+            Assert.Empty(transport.Posts);
         }
     }
 
@@ -334,7 +379,6 @@ public sealed class AntiAfkStateMachineTests
         var (machine, _, transport, _, profile, runtime) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profile);
             DeactivateAndUnfocus(runtime, transport);
             // What the hard-deactivation branch now does for a removed active profile.
@@ -357,7 +401,6 @@ public sealed class AntiAfkStateMachineTests
         var (machine, _, transport, _, profile, runtime) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profile);
             DeactivateAndUnfocus(runtime, transport);
             timestamp = Stopwatch.Frequency * 60;
@@ -376,20 +419,25 @@ public sealed class AntiAfkStateMachineTests
             // A fresh activation capture restores it.
             transport.ProcessIds[(IntPtr)100] = 7;
             machine.CaptureForegroundTarget(profile);
+            runtime.SetActiveProfileReference(null);
+            machine.Tick();
+            Assert.Empty(transport.Posts);
+
+            timestamp = Stopwatch.Frequency * 120;
+            tick = 120_000;
             machine.Tick();
             AssertWasdRipple(transport.Posts.ToArray(), expectedWindow: (IntPtr)100);
         }
     }
 
     [Fact]
-    public void Tick_AutoRunActive_BackgroundMode_DoesNotPost()
+    public void Tick_AutoRunActive_BackgroundTarget_DoesNotPost()
     {
         long timestamp = 0;
         uint tick = 0;
         var (machine, _, transport, autoRun, profile, runtime) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profile);
             DeactivateAndUnfocus(runtime, transport);
             autoRun.ConfigureForegroundForTesting(profile, sprintInjected: false, sprintKey: Key.None);
@@ -410,7 +458,6 @@ public sealed class AntiAfkStateMachineTests
         var (machine, _, transport, _, profile, runtime) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profile);
             DeactivateAndUnfocus(runtime, transport);
             timestamp = Stopwatch.Frequency * 60;
@@ -438,7 +485,6 @@ public sealed class AntiAfkStateMachineTests
         var (machine, queue, transport, autoRun, profile, runtime) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profile);
             DeactivateAndUnfocus(runtime, transport);
             timestamp = Stopwatch.Frequency * 60;
@@ -474,7 +520,6 @@ public sealed class AntiAfkStateMachineTests
         var other = CreateOtherProfile();
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profile);
             DeactivateAndUnfocus(runtime, transport);
             timestamp = Stopwatch.Frequency * 60;
@@ -494,14 +539,13 @@ public sealed class AntiAfkStateMachineTests
     }
 
     [Fact]
-    public async Task Tick_ModeSwitchedToForegroundMidRipple_PairsStartedKeyAndAbortsRest()
+    public async Task Tick_GameRefocusedMidRipple_PairsStartedKeyAndAbortsRest()
     {
         long timestamp = 0;
         uint tick = 0;
         var (machine, _, transport, _, profile, runtime) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profile);
             DeactivateAndUnfocus(runtime, transport);
             timestamp = Stopwatch.Frequency * 60;
@@ -510,7 +554,11 @@ public sealed class AntiAfkStateMachineTests
             var posts = await RunRippleUntilFirstDownThen(
                 machine,
                 transport,
-                () => profile.AntiAfk.SendMode = AntiAfkSendMode.Foreground);
+                () =>
+                {
+                    runtime.SetActiveProfileReference(profile);
+                    transport.ForegroundWindow = (IntPtr)100;
+                });
 
             Assert.Equal(2, posts.Length);
             Assert.Equal((uint)NativeMethods.WM_KEYDOWN, posts[0].Message);
@@ -521,15 +569,16 @@ public sealed class AntiAfkStateMachineTests
     [Fact]
     public async Task Tick_DisabledDuringFinalTargetValidation_DoesNotPost()
     {
+        long timestamp = 0;
         uint tick = 0;
         var (machine, _, transport, _, profile, runtime) = CreateMachine(
-            () => Stopwatch.Frequency * 60,
+            () => timestamp,
             () => tick);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Forced;
             machine.CaptureForegroundTarget(profile);
             DeactivateAndUnfocus(runtime, transport);
+            timestamp = Stopwatch.Frequency * 60;
             tick = 60_000;
             // First read is the pre-arbitration target check; block the second, post-arbitration
             // validation so the live-state check must still run afterward.
@@ -559,22 +608,24 @@ public sealed class AntiAfkStateMachineTests
     [InlineData("pid", false)]
     [InlineData("advanced", false)]
     [InlineData("superseded", false)]
+    [InlineData("recaptured", false)]
     [InlineData("disabled", true)]
     [InlineData("pid", true)]
     public async Task Tick_InvalidatedDuringNativePreparation_DoesNotPostOrReportDeliveryFailure(
         string invalidation, bool blockAttachment)
     {
+        long timestamp = 0;
         uint tick = 0;
         var logger = new NullLoggerService { IsEnabled = true };
         var (machine, _, transport, autoRun, profile, runtime) =
-            CreateMachine(() => Stopwatch.Frequency * 60, () => tick, logger);
+            CreateMachine(() => timestamp, () => tick, logger);
         using (machine)
         using (var attached = new ManualResetEventSlim(false))
         using (var releaseAttach = new ManualResetEventSlim(false))
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Forced;
             machine.CaptureForegroundTarget(profile);
             DeactivateAndUnfocus(runtime, transport);
+            timestamp = Stopwatch.Frequency * 60;
             tick = 60_000;
             if (blockAttachment)
             {
@@ -608,14 +659,15 @@ public sealed class AntiAfkStateMachineTests
     [Fact]
     public void Tick_TargetReusedDuringReleaseAttachment_DoesNotReleaseIntoReplacement()
     {
+        long timestamp = 0;
         uint tick = 0;
         var (machine, _, transport, _, profile, runtime) =
-            CreateMachine(() => Stopwatch.Frequency * 60, () => tick);
+            CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Forced;
             machine.CaptureForegroundTarget(profile);
             DeactivateAndUnfocus(runtime, transport);
+            timestamp = Stopwatch.Frequency * 60;
             tick = 60_000;
             var attachments = 0;
             transport.OnAttach = attach =>
@@ -637,15 +689,16 @@ public sealed class AntiAfkStateMachineTests
     [InlineData("owner")]
     public void Tick_InvalidatedInsideSuccessfulDown_StillReleasesWithoutDeliveryFailure(string invalidation)
     {
+        long timestamp = 0;
         uint tick = 0;
         var logger = new NullLoggerService { IsEnabled = true };
         var (machine, _, transport, _, profile, runtime) =
-            CreateMachine(() => Stopwatch.Frequency * 60, () => tick, logger);
+            CreateMachine(() => timestamp, () => tick, logger);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Forced;
             machine.CaptureForegroundTarget(profile);
             DeactivateAndUnfocus(runtime, transport);
+            timestamp = Stopwatch.Frequency * 60;
             tick = 60_000;
             transport.OnPost = (_, message, _, _) =>
             {
@@ -677,43 +730,8 @@ public sealed class AntiAfkStateMachineTests
             case "pid": transport.ProcessIds[(IntPtr)100] = 9; break;
             case "advanced": runtime.SetAdvancedMode(false); break;
             case "superseded": runtime.SetActiveProfile(CreateOtherProfile(), 1); break;
+            case "recaptured": machine.CaptureForegroundTarget(profile); break;
             default: throw new ArgumentOutOfRangeException(nameof(invalidation));
-        }
-    }
-
-    [Fact]
-    public void Tick_TargetSwappedBetweenGatingAndDispatch_DoesNotPostUnderWrongIntervalSemantics()
-    {
-        long timestamp = 0;
-        uint tick = 0;
-        Action? onTimestamp = null;
-        var (machine, _, transport, _, profile, runtime) = CreateMachine(
-            () => { onTimestamp?.Invoke(); return timestamp; },
-            () => tick);
-        var profileB = CreateOtherProfile();
-        using (machine)
-        {
-            // A Forced tick passes its gates while the keyboard is ACTIVE (Forced skips the idle
-            // gate). The injected keyboard-idle clock read is the deterministic seam between the
-            // tick's gating reads and its dispatch: racing exactly that window, game B focuses —
-            // its profile is published and its window captured, swapping the single retained slot
-            // to a Background owner whose idle gate was never evaluated. Nothing may be posted.
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Forced;
-            machine.CaptureForegroundTarget(profile);
-            DeactivateAndUnfocus(runtime, transport);
-            tick = 60_000;
-
-            onTimestamp = () =>
-            {
-                onTimestamp = null;
-                transport.ProcessIds[(IntPtr)200] = 9;
-                runtime.SetForegroundIdentity((IntPtr)200, 9, profileB.NormalizedExecutable, 2);
-                runtime.SetActiveProfile(profileB, 2);
-                machine.CaptureForegroundTarget(profileB);
-            };
-            machine.Tick();
-
-            Assert.Empty(transport.Posts);
         }
     }
 
@@ -725,16 +743,12 @@ public sealed class AntiAfkStateMachineTests
         var (machine, _, transport, _, profile, runtime) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
-            // The game is focused and active at generation 1, so the ripple starts normally.
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profile);
+            DeactivateAndUnfocus(runtime, transport);
             timestamp = Stopwatch.Frequency * 60;
             tick = 60_000;
 
-            // Mid-ripple the foreground identity moves to another app at a FRESH generation while
-            // the activation worker has not published the new active profile yet: ActiveProfile
-            // still names the game, so neither the ownership veto nor the mode checks can abort —
-            // only the per-step generation guard can.
+            // The active profile stays null, so only the per-step generation guard can abort.
             var posts = await RunRippleUntilFirstDownThen(
                 machine,
                 transport,
@@ -755,7 +769,6 @@ public sealed class AntiAfkStateMachineTests
         var profileB = CreateOtherProfile();
         using (machine)
         {
-            profileA.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profileA);
 
             // B takes focus and captures: the single slot now belongs to B.
@@ -788,7 +801,6 @@ public sealed class AntiAfkStateMachineTests
         var foreign = CreateOtherProfile();
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Background;
 
             // Nothing retained: every release path is a no-op and stays silent.
             machine.ReleaseForegroundTarget();
@@ -836,12 +848,11 @@ public sealed class AntiAfkStateMachineTests
         long timestamp = 0;
         uint tick = 0;
         var logger = new NullLoggerService { IsEnabled = true };
-        var (machine, _, transport, _, profile, _) = CreateMachine(() => timestamp, () => tick, logger);
+        var (machine, _, transport, _, profile, runtime) = CreateMachine(() => timestamp, () => tick, logger);
         using (machine)
         {
-            // Game stays active and focused (no DeactivateAndUnfocus); Forced skips the idle gate.
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Forced;
             machine.CaptureForegroundTarget(profile);
+            DeactivateAndUnfocus(runtime, transport);
             timestamp = Stopwatch.Frequency * 60;
             tick = 60_000;
 
@@ -884,7 +895,6 @@ public sealed class AntiAfkStateMachineTests
         var (machine, _, transport, _, profile, runtime) = CreateMachine(() => timestamp, () => tick);
         using (machine)
         {
-            profile.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profile);
 
             // A newer published identity naming a DIFFERENT executable at a settled generation:
@@ -911,7 +921,6 @@ public sealed class AntiAfkStateMachineTests
         var profileB = CreateOtherProfile();
         using (machine)
         {
-            profileA.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profileA);
 
             // B settles as active at the SAME current generation, but the published identity still
@@ -939,7 +948,6 @@ public sealed class AntiAfkStateMachineTests
         var profileB = CreateOtherProfile();
         using (machine)
         {
-            profileA.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profileA);
 
             // The publish->capture window: B is settled as active at a fresh CURRENT generation
@@ -958,6 +966,29 @@ public sealed class AntiAfkStateMachineTests
     }
 
     [Fact]
+    public void Tick_NewProcessOfSameGameFocusedBeforeCapture_DoesNotTap()
+    {
+        long timestamp = 0;
+        uint tick = 0;
+        var (machine, queue, transport, _, profile, runtime) = CreateMachine(() => timestamp, () => tick);
+        using (machine)
+        {
+            machine.CaptureForegroundTarget(profile);
+            transport.ProcessIds[(IntPtr)300] = 8;
+            transport.ForegroundWindow = (IntPtr)300;
+            runtime.SetForegroundIdentity((IntPtr)300, 8, profile.NormalizedExecutable, 2);
+            runtime.SetActiveProfile(profile, 2);
+            timestamp = Stopwatch.Frequency * 60;
+            tick = 60_000;
+
+            machine.Tick();
+
+            Assert.Empty(transport.Posts);
+            Assert.Empty(queue.Commands);
+        }
+    }
+
+    [Fact]
     public void Tick_ValidCaptureForNewProfile_TargetsNewWindowOnly()
     {
         long timestamp = 0;
@@ -966,13 +997,13 @@ public sealed class AntiAfkStateMachineTests
         var profileB = CreateOtherProfile();
         using (machine)
         {
-            profileA.AntiAfk.SendMode = AntiAfkSendMode.Background;
             machine.CaptureForegroundTarget(profileA);
 
             transport.ProcessIds[(IntPtr)200] = 9;
             runtime.SetForegroundIdentity((IntPtr)200, 9, profileB.NormalizedExecutable, 2);
             runtime.SetActiveProfile(profileB, 2);
             machine.CaptureForegroundTarget(profileB);
+            DeactivateAndUnfocus(runtime, transport);
             timestamp = Stopwatch.Frequency * 60;
             tick = 60_000;
 
@@ -1051,8 +1082,7 @@ public sealed class AntiAfkStateMachineTests
         AntiAfk =
         {
             IsEnabled = true,
-            IntervalMinutes = 1,
-            SendMode = AntiAfkSendMode.Background
+            IntervalMinutes = 1
         }
     };
 
@@ -1082,7 +1112,7 @@ public sealed class AntiAfkStateMachineTests
         runtime.SetRunning(true);
     }
 
-    // The normal Background case: the game was focused once (activation-time capture), the user
+    // The normal background case: the game was focused once (activation-time capture), the user
     // alt-tabbed to another app (profile deactivated, a foreign window is foreground), so only the
     // retained target still names the game. Generations stay settled, so the tick's early
     // generation gate cannot exit first.
@@ -1090,6 +1120,14 @@ public sealed class AntiAfkStateMachineTests
     {
         runtime.SetActiveProfileReference(null);
         transport.ForegroundWindow = (IntPtr)999;
+    }
+
+    // Publish the foreground as production does for an app without a profile.
+    private static void SwitchToBrowser(InputRuntimeState runtime, FakeAutoRunTransport transport)
+    {
+        transport.ForegroundWindow = (IntPtr)999;
+        runtime.SetForegroundIdentity((IntPtr)999, 42, "browser.exe", 2);
+        runtime.SetActiveProfile(null, 2);
     }
 
     private static void AssertWasdRipple(
