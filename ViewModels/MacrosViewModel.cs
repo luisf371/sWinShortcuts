@@ -380,6 +380,8 @@ public sealed class MacrosViewModel : ViewModelBase, IDisposable
         SessionStatus = snapshot.Mode switch
         {
             MacroSessionMode.Idle => status,
+            MacroSessionMode.Playing when snapshot.RemainingWaitMs is int remaining =>
+                $"{FormatWaitRemaining(remaining)}{DescribeProgress(snapshot)}",
             // A take starts once its profile's app is in front; until then there is nothing to time or count.
             MacroSessionMode.WaitingForRecordingTarget => $"Switch to {snapshot.OwnerProfile?.Name ?? _profile.Name} to start recording",
             _ => $"{status} · {snapshot.Elapsed:mm\\:ss}{DescribeProgress(snapshot)}"
@@ -387,6 +389,11 @@ public sealed class MacrosViewModel : ViewModelBase, IDisposable
         if (!string.IsNullOrEmpty(snapshot.FailureReason)) SessionStatus += $" · {snapshot.FailureReason}";
         if (_sessionBusy != wasBusy) RefreshAvailability();
     }
+
+    internal static string FormatWaitRemaining(int remainingMs) => remainingMs < 1_000
+        ? FormattableString.Invariant($"{remainingMs} ms left")
+        : FormattableString.Invariant($"{remainingMs / 1_000m:0.0} s left");
+
     // Recording counts captured steps; playback names the step it is on (RowCount is 1-based there).
     private static string DescribeProgress(MacroSessionSnapshot snapshot)
     {

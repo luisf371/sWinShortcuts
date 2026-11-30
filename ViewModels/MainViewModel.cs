@@ -767,18 +767,38 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
 
     private void OnMacroSessionChanged(object? sender, EventArgs e)
     {
-        if (_disposed) return;
+        if (_disposed || _inputHookService is null) return;
+        var snapshot = _inputHookService.GetMacroSession();
+        var completedPlayback = snapshot.PlaybackCompleted;
         if (_dispatcher is not null)
         {
-            if (!_dispatcher.HasShutdownStarted && !_dispatcher.HasShutdownFinished &&
-                Interlocked.Exchange(ref _macroRefreshPending, 1) == 0)
-                _dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            if (_dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished) return;
+            var refresh = Interlocked.Exchange(ref _macroRefreshPending, 1) == 0;
+            if (!refresh && !completedPlayback) return;
+            _dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                // Preserve the finished run even when a newer session replaces the live status before this runs.
+                if (completedPlayback) SaveMacroElapsed(snapshot);
+                if (refresh)
                 {
                     Volatile.Write(ref _macroRefreshPending, 0);
                     RefreshMacroSessions(refreshValidation: true);
-                }));
+                }
+            }));
         }
-        else RefreshMacroSessions(refreshValidation: true);
+        else
+        {
+            if (completedPlayback) SaveMacroElapsed(snapshot);
+            RefreshMacroSessions(refreshValidation: true);
+        }
+    }
+
+    private void SaveMacroElapsed(MacroSessionSnapshot snapshot)
+    {
+        if (_disposed) return;
+        _profiles.FirstOrDefault(profile => ReferenceEquals(profile.Model, snapshot.OwnerProfile))
+            ?.Macros.Definitions.FirstOrDefault(macro => macro.Id == snapshot.MacroId)
+            ?.SetLastRunElapsed(snapshot.SessionId, snapshot.Elapsed);
     }
 
     private void RefreshMacroSessions(bool refreshValidation)

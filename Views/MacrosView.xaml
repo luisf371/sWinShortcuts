@@ -532,7 +532,7 @@
                     </Style.Triggers>
                 </Style>
             </Border.Style>
-        <GroupBox Padding="16">
+        <GroupBox Padding="16,16,16,0">
             <GroupBox.Header>
                 <StackPanel Orientation="Horizontal" MinHeight="22">
                     <CheckBox Content="Macros" IsChecked="{Binding IsEnabled}" IsEnabled="{Binding CanEdit}" Margin="0" VerticalAlignment="Center"
@@ -550,19 +550,27 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-        <StackPanel IsEnabled="{Binding IsEnabled}" Tag="{Binding IsEnabled}" Style="{DynamicResource FeatureToggleContentStyle}">
+        <StackPanel IsEnabled="{Binding IsEnabled}" Tag="{Binding IsEnabled}" Style="{DynamicResource FeatureToggleContentStyle}"
+                    Grid.IsSharedSizeScope="True">
 
-        <!-- Row 1, which macro: the picker, its own switch and status, then New and the rarer commands under More.
+        <!-- Row 1, which macro: its own switch, the picker and status, then New and More.
              Two header rows instead of three leave the step list more height. -->
         <Grid Margin="0,0,0,8">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" SharedSizeGroup="MacroHeaderLeading" />
                 <ColumnDefinition Width="240" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Grid>
+            <CheckBox Content="On" IsChecked="{Binding SelectedMacro.IsEnabled}" IsEnabled="{Binding CanEdit}"
+                      Margin="0,0,12,0" VerticalAlignment="Center"
+                      Visibility="{Binding HasSelection, Converter={StaticResource VisibleIfTrue}}"
+                      ToolTip="Only macros that are on respond to their shortcut."
+                      AutomationProperties.Name="Enable selected macro" />
+            <Grid Grid.Column="1">
                 <ComboBox ItemsSource="{Binding Definitions}" SelectedItem="{Binding SelectedMacro}" IsEnabled="{Binding CanEdit}"
                           ItemTemplate="{StaticResource MacroChoice}" ItemContainerStyle="{StaticResource MacroComboItem}"
                           TextSearch.TextPath="Label" MinHeight="32" MaxDropDownHeight="360"
@@ -572,13 +580,10 @@
                            Foreground="{StaticResource MacroMutedBrush}"
                            Visibility="{Binding HasSelection, Converter={StaticResource VisibleIfFalse}}" />
             </Grid>
-            <!-- The selected macro's own switch and whether it can play. The words stay short; the tooltip, and the
+            <!-- Whether the selected macro can play. The words stay short; the tooltip, and the
                  named step for a step problem, carry the full sentence. -->
-            <DockPanel Grid.Column="1" Margin="12,0,10,0" DataContext="{Binding SelectedMacro}" IsEnabled="{Binding CanEdit}"
+            <DockPanel Grid.Column="2" Margin="12,0,10,0" DataContext="{Binding SelectedMacro}" IsEnabled="{Binding CanEdit}"
                        Visibility="{Binding DataContext.HasSelection, ElementName=Editor, Converter={StaticResource VisibleIfTrue}}">
-                <CheckBox Content="On" IsChecked="{Binding IsEnabled}" Margin="0,0,14,0" VerticalAlignment="Center"
-                          ToolTip="Only macros that are on respond to their shortcut."
-                          AutomationProperties.Name="Enable selected macro" />
                 <Ellipse Width="8" Height="8" Margin="0,0,7,0" VerticalAlignment="Center" Fill="{Binding Foreground, ElementName=MacroStatus}" />
                 <!-- A step problem is fixed on that step: the link leads there and the step shows the full message. -->
                 <Button DockPanel.Dock="Left" Style="{StaticResource MacroLinkButton}" Command="{Binding ShowProblemStepCommand}"
@@ -632,7 +637,7 @@
                     </TextBlock.Style>
                 </TextBlock>
             </DockPanel>
-            <Button Grid.Column="2" Style="{StaticResource MacroButton}" Command="{Binding NewMacroCommand}" Margin="0,0,6,0"
+            <Button Grid.Column="3" Style="{StaticResource MacroButton}" Command="{Binding NewMacroCommand}" Margin="0,0,6,0"
                     ToolTip="Name and create a macro in this profile. A profile holds up to 64 macros."
                     AutomationProperties.Name="New macro">
                 <StackPanel Orientation="Horizontal">
@@ -642,7 +647,7 @@
             </Button>
             <!-- Rarer commands for the selected macro. Names change only through the naming dialog, so an unaccepted
                  name never reaches the macro; Clear and Delete ask first. -->
-            <Button Grid.Column="3" x:Name="MoreButton" Style="{StaticResource MacroIconButton}" Click="MenuButton_Click"
+            <Button Grid.Column="4" x:Name="MoreButton" Style="{StaticResource MacroIconButton}" Click="MenuButton_Click"
                     ToolTip="Rename, duplicate, share, clear, or delete this macro, or import one"
                     AutomationProperties.Name="More macro commands">
                 <Button.ContextMenu>
@@ -683,11 +688,17 @@
 
         <!-- Row 2, when and how it runs: the shortcut, then the playback choices in one menu whose button says what is
              set. The wider gap below closes the macro's header before the sequence. -->
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,14" DataContext="{Binding SelectedMacro}" IsEnabled="{Binding CanEdit}"
-                    Visibility="{Binding DataContext.HasSelection, ElementName=Editor, Converter={StaticResource VisibleIfTrue}}">
-            <Path Style="{StaticResource MacroIcon}" Data="{StaticResource MacroIconKeyboard}" Stroke="{StaticResource MacroMutedBrush}" Margin="2,0,10,0"
+        <Grid Margin="0,0,0,14" DataContext="{Binding SelectedMacro}" IsEnabled="{Binding CanEdit}"
+              Visibility="{Binding DataContext.HasSelection, ElementName=Editor, Converter={StaticResource VisibleIfTrue}}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" SharedSizeGroup="MacroHeaderLeading" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Path Style="{StaticResource MacroIcon}" Data="{StaticResource MacroIconKeyboard}" Stroke="{StaticResource MacroMutedBrush}"
+                  HorizontalAlignment="Left" Margin="2,0,10,0"
                   ToolTip="Shortcut: click Assign, then hold any modifiers and press a key or mouse button. F12 stops playback." />
-            <ctrl:KeyCaptureBox Width="300" Mode="Combo" AcceptsMouseButtons="True" AcceptsLeftButton="True" AllowNone="True"
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+            <ctrl:KeyCaptureBox Width="272" Mode="Combo" AcceptsMouseButtons="True" AcceptsLeftButton="True" AllowNone="True"
                                 NoneText="No shortcut" Chord="{Binding Shortcut, Mode=TwoWay}"
                                 Validator="{x:Static vm:MacroViewModel.ShortcutValidator}"
                                 BoxStyle="{StaticResource MacroCaptureField}" ButtonStyle="{StaticResource MacroButton}"
@@ -726,6 +737,7 @@
                 </StackPanel>
             </Button>
         </StackPanel>
+        </Grid>
         </StackPanel>
 
         <!-- Sequence commands; while recording the same row becomes the recording banner, and while wait times are
@@ -736,7 +748,7 @@
                   IsEnabled="{Binding DataContext.IsEnabled, ElementName=Editor}" Tag="{Binding DataContext.IsEnabled, ElementName=Editor}"
                   Style="{DynamicResource FeatureToggleContentStyle}"
                   Visibility="{Binding DataContext.IsRecording, ElementName=Editor, Converter={StaticResource VisibleIfFalse}}">
-            <DockPanel Visibility="{Binding IsWaitEditorOpen, Converter={StaticResource VisibleIfFalse}}">
+            <DockPanel LastChildFill="False" Visibility="{Binding IsWaitEditorOpen, Converter={StaticResource VisibleIfFalse}}">
                 <Button Style="{StaticResource MacroButton}" Command="{Binding DataContext.RecordCommand, ElementName=Editor}" Margin="0,0,6,0"
                         ToolTip="Record keys, mouse buttons and wheel input. Capture starts once this profile's app is in front, so switching to it is not recorded. The take goes where New steps go shows."
                         AutomationProperties.Name="Record macro">
@@ -782,6 +794,10 @@
                             <MenuItem Header="Wait" CommandParameter="{x:Static models:MacroStepKind.Wait}" Command="{Binding AddStepCommand}">
                                 <MenuItem.Icon><Path Style="{StaticResource MacroIcon}" Data="{StaticResource MacroIconWait}" /></MenuItem.Icon>
                             </MenuItem>
+                            <MenuItem Header="Wait for color" CommandParameter="{x:Static models:MacroStepKind.WaitForColor}"
+                                      Command="{Binding AddStepCommand}">
+                                <MenuItem.Icon><Path Style="{StaticResource MacroIcon}" Data="{StaticResource MacroIconTarget}" /></MenuItem.Icon>
+                            </MenuItem>
                         </ContextMenu>
                     </Button.ContextMenu>
                     <StackPanel Orientation="Horizontal">
@@ -817,40 +833,6 @@
                         ToolTip="Move step down (Alt+Down)" AutomationProperties.Name="Move step down">
                     <Path Style="{StaticResource MacroIcon}" Data="{StaticResource MacroIconDown}" />
                 </Button>
-                <!-- The rest of the row: where new steps go, or the live session while one runs. -->
-                <Grid Margin="12,0,0,0">
-                    <TextBlock Text="{Binding InsertionHint, StringFormat='New steps go {0}'}" FontSize="12" VerticalAlignment="Center"
-                               TextTrimming="CharacterEllipsis" Foreground="{StaticResource MacroMutedBrush}"
-                               ToolTip="Add step and Record insert here. Select a step to insert after it.">
-                        <TextBlock.Style>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="Visibility" Value="Collapsed" />
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding DataContext.SessionStatus, ElementName=Editor}" Value="Idle">
-                                        <Setter Property="Visibility" Value="Visible" />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </TextBlock.Style>
-                    </TextBlock>
-                    <DockPanel HorizontalAlignment="Right">
-                        <DockPanel.Style>
-                            <Style TargetType="DockPanel">
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding DataContext.SessionStatus, ElementName=Editor}" Value="Idle">
-                                        <Setter Property="Visibility" Value="Collapsed" />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </DockPanel.Style>
-                        <TextBlock DockPanel.Dock="Right" Text=" · F12 cancels" FontSize="12" VerticalAlignment="Center"
-                                   Foreground="{StaticResource MacroMutedBrush}"
-                                   Visibility="{Binding DataContext.IsPlaying, ElementName=Editor, Converter={StaticResource VisibleIfTrue}}" />
-                        <TextBlock Text="{Binding DataContext.SessionStatus, ElementName=Editor}" FontSize="12" VerticalAlignment="Center"
-                                   TextTrimming="CharacterEllipsis" Foreground="{StaticResource MacroDetailBrush}"
-                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Polite" />
-                    </DockPanel>
-                </Grid>
             </DockPanel>
 
             <!-- Wait times, in one row: the segment counts say what each scope changes and the list highlights those
@@ -1008,10 +990,9 @@
                         </StackPanel>
                     </Button>
                     <Ellipse Width="10" Height="10" Margin="0,0,10,0" VerticalAlignment="Center" Fill="{StaticResource MacroRecordBrush}" />
-                    <TextBlock FontSize="13" Margin="0,0,8,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                               AutomationProperties.LiveSetting="Polite">
-                        <Run Text="{Binding SessionStatus, Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundPrimaryBrush}" /><Run Text=" · New steps go " Foreground="{StaticResource MacroMutedBrush}" /><Run Text="{Binding SelectedMacro.InsertionHint, Mode=OneWay}" Foreground="{StaticResource MacroMutedBrush}" /><Run Text=" · F12 also stops" Foreground="{StaticResource MacroMutedBrush}" />
-                    </TextBlock>
+                    <TextBlock Text="{Binding SelectedMacro.InsertionHint, StringFormat='New steps go {0} · F12 also stops'}"
+                               FontSize="13" Margin="0,0,8,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                               Foreground="{StaticResource MacroMutedBrush}" />
                 </DockPanel>
             </Border>
         </Grid>
@@ -1033,19 +1014,15 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <Border Padding="10,4,6,4" BorderThickness="0,0,0,1" BorderBrush="{StaticResource MacroLineBrush}">
-                        <DockPanel>
-                            <!-- Open or close every Down, Wait, Up press group. Display only. -->
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                <Button Content="Expand all" Style="{StaticResource MacroLinkButton}" FontSize="12" Margin="0,0,8,0"
-                                        Command="{Binding ExpandAllCommand}" ToolTip="Show the Down, Wait and Up steps of every press."
-                                        AutomationProperties.Name="Expand all presses" />
-                                <Button Content="Collapse all" Style="{StaticResource MacroLinkButton}" FontSize="12"
-                                        Command="{Binding CollapseAllCommand}" ToolTip="Show every press as one step."
-                                        AutomationProperties.Name="Collapse all presses" />
-                            </StackPanel>
-                            <TextBlock Text="{Binding StepCountText}" FontSize="12" Margin="0,0,8,0" VerticalAlignment="Center"
-                                       Foreground="{StaticResource MacroMutedBrush}" />
-                        </DockPanel>
+                        <!-- Open or close every Down, Wait, Up press group. Display only. -->
+                        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+                            <Button Content="Expand all" Style="{StaticResource MacroLinkButton}" FontSize="12" Margin="0,0,8,0"
+                                    Command="{Binding ExpandAllCommand}" ToolTip="Show the Down, Wait and Up steps of every press."
+                                    AutomationProperties.Name="Expand all presses" />
+                            <Button Content="Collapse all" Style="{StaticResource MacroLinkButton}" FontSize="12"
+                                    Command="{Binding CollapseAllCommand}" ToolTip="Show every press as one step."
+                                    AutomationProperties.Name="Collapse all presses" />
+                        </StackPanel>
                     </Border>
                     <Grid Grid.Row="1">
                         <ListBox x:Name="StepList" ItemsSource="{Binding VisibleSteps}" SelectedItem="{Binding SelectedStep}"
@@ -1271,7 +1248,8 @@
                                     <Button Style="{StaticResource MacroButton}"
                                             Command="{Binding DataContext.SelectedMacro.PickCoordinatesCommand, ElementName=Editor}"
                                             Visibility="{Binding DataContext.SelectedMacro.IsCapturingCoordinates, ElementName=Editor, Converter={StaticResource VisibleIfFalse}}"
-                                            ToolTip="After you click, point at the spot on screen. The position is captured after 3 seconds."
+                                            ToolTip="{Binding PositionPickHint}"
+                                            AutomationProperties.HelpText="{Binding PositionPickHint}"
                                             AutomationProperties.Name="Pick screen coordinates after three seconds">
                                         <StackPanel Orientation="Horizontal">
                                             <Path Style="{StaticResource MacroIcon}" Data="{StaticResource MacroIconTarget}" Margin="0,0,6,0" />
@@ -1298,6 +1276,48 @@
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
+
+                            <StackPanel Margin="0,0,0,8" Visibility="{Binding IsColorWait, Converter={StaticResource VisibleIfTrue}}">
+                                <CheckBox Content="Wait for color to differ" IsChecked="{Binding WaitForColorMismatch}"
+                                          Margin="0,0,0,8" AutomationProperties.Name="Wait for color to differ"
+                                          ToolTip="Continue when any red, green, or blue channel differs by more than Tolerance." />
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                    <TextBlock Text="Color" Style="{StaticResource MacroFieldLabel}" />
+                                    <TextBox Width="96" MinHeight="30" VerticalContentAlignment="Center"
+                                             BorderBrush="{StaticResource MacroInputLineBrush}"
+                                             Text="{Binding ColorText, UpdateSourceTrigger=PropertyChanged, ValidatesOnDataErrors=True}"
+                                             ToolTip="Enter a color as #RRGGBB or use Pick in 3 s."
+                                             AutomationProperties.Name="Target pixel color" />
+                                    <Border Width="18" Height="18" Margin="6,0,0,0" BorderThickness="1"
+                                            BorderBrush="{StaticResource MacroInputLineBrush}" VerticalAlignment="Center">
+                                        <Border.Background><SolidColorBrush Color="{Binding ColorPreview}" /></Border.Background>
+                                    </Border>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                    <StackPanel.ToolTip>
+                                        <TextBlock MaxWidth="280" TextWrapping="Wrap"
+                                                   Text="Allowed difference per red, green, and blue channel. At 0, the color must match exactly. At 255, every readable color counts as a match." />
+                                    </StackPanel.ToolTip>
+                                    <TextBlock Text="Tolerance" Style="{StaticResource MacroFieldLabel}" />
+                                    <TextBox Width="96" MinHeight="30" VerticalContentAlignment="Center"
+                                             BorderBrush="{StaticResource MacroInputLineBrush}"
+                                             Text="{Binding ColorToleranceText, UpdateSourceTrigger=PropertyChanged, ValidatesOnDataErrors=True}"
+                                             AutomationProperties.Name="Color tolerance"
+                                             AutomationProperties.HelpText="Whole number from 0 to 255 per red, green, and blue channel." />
+                                    <TextBlock Text="{x:Static vm:MacroStepViewModel.ColorToleranceRange}" FontSize="12" Margin="6,0,0,0"
+                                               VerticalAlignment="Center" Foreground="{StaticResource MacroMutedBrush}" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Max wait" Style="{StaticResource MacroFieldLabel}" />
+                                    <TextBox Width="96" MinHeight="30" VerticalContentAlignment="Center"
+                                             BorderBrush="{StaticResource MacroInputLineBrush}"
+                                             Text="{Binding MaxWaitText, UpdateSourceTrigger=PropertyChanged, ValidatesOnDataErrors=True}"
+                                             ToolTip="Stops the macro if the pixel fails the selected color check for this long. Enter 1 to 3,600,000 milliseconds."
+                                             AutomationProperties.Name="Maximum color wait in milliseconds" />
+                                    <TextBlock Text="ms" FontSize="12" Margin="6,0,0,0" VerticalAlignment="Center"
+                                               Foreground="{StaticResource MacroMutedBrush}" />
+                                </StackPanel>
+                            </StackPanel>
 
                             <!-- One of three, like the wait-time scope. The macro's own shortcut button never counts as held.
                                  Sits below the coordinate picker so the picker stays in view at the minimum size; at that size
@@ -1415,6 +1435,50 @@
                 </TextBlock.Style>
             </TextBlock>
         </StackPanel>
+        </Grid>
+        <Grid Grid.Row="3" Margin="0,5,0,0" Visibility="{Binding HasSelection, Converter={StaticResource VisibleIfTrue}}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="MacroSessionStatus" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                       Foreground="{StaticResource MacroDetailBrush}" AutomationProperties.LiveSetting="Polite">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="Text" Value="{Binding SessionStatus}" />
+                        <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding SessionStatus}" Value="Idle">
+                                <Setter Property="Text">
+                                    <Setter.Value>
+                                        <MultiBinding StringFormat="{}{0} · {1} · New steps go {2}">
+                                            <Binding Path="SessionStatus" />
+                                            <Binding Path="SelectedMacro.StepCountText" />
+                                            <Binding Path="SelectedMacro.InsertionHint" />
+                                        </MultiBinding>
+                                    </Setter.Value>
+                                </Setter>
+                                <Setter Property="ToolTip" Value="Add step and Record insert here. Select a step to insert after it." />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                                <Setter Property="Text" Value="{Binding SessionStatus, StringFormat='{}{0} · F12 cancels'}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+            <TextBlock x:Name="LastMacroRunTime" Grid.Column="1" Text="{Binding SelectedMacro.LastRunText, FallbackValue=''}"
+                       Margin="12,0,0,0" FontSize="12" VerticalAlignment="Center" Foreground="{StaticResource MacroDetailBrush}">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                        <Style.Triggers>
+                            <Trigger Property="Text" Value="">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
         </Grid>
         </Grid>
         </GroupBox>

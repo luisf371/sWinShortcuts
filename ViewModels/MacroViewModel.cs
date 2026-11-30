@@ -22,6 +22,7 @@ public sealed class MacroViewModel : ViewModelBase, IDisposable, IDataErrorInfo
     private MacroDefinition _definition;
     private MacroDefinition _lastRepresentable;
     private readonly Func<bool> _canEdit;
+    private readonly Func<int, int, int?> _readScreenPixel;
     private ReadOnlyObservableCollection<MacroStepViewModel> _steps;
     private IReadOnlyList<MacroStepViewModel> _visibleSteps = [];
     private MacroStepViewModel? _selectedStep;
@@ -33,6 +34,8 @@ public sealed class MacroViewModel : ViewModelBase, IDisposable, IDataErrorInfo
     private bool _disposed;
     private string _validationMessage = string.Empty;
     private string _coordinatePickStatus = string.Empty;
+    private string _lastRunText = string.Empty;
+    private long _lastRunSessionId;
     private int? _problemStepNumber;
     private bool _hasFormatError;
     private bool _batchChangingSteps;
@@ -49,11 +52,12 @@ public sealed class MacroViewModel : ViewModelBase, IDisposable, IDataErrorInfo
     private int _compactHoldCount;
     private bool _waitTargetsShown;
 
-    public MacroViewModel(MacroDefinition definition, Func<bool> canEdit)
+    public MacroViewModel(MacroDefinition definition, Func<bool> canEdit, Func<int, int, int?>? readScreenPixel = null)
     {
         _definition = definition;
         _lastRepresentable = definition;
         _canEdit = canEdit;
+        _readScreenPixel = readScreenPixel ?? DisplayService.ReadScreenPixel;
         _steps = new(new(definition.Steps.Select(CreateStep)));
         RenumberSteps();
         // New steps and takes append by default; selecting a row inserts after it instead.
@@ -90,6 +94,14 @@ public sealed class MacroViewModel : ViewModelBase, IDisposable, IDataErrorInfo
 
     public event EventHandler? Changed;
     public Guid Id => _definition.Id;
+    public string LastRunText => _lastRunText;
+
+    internal void SetLastRunElapsed(long sessionId, TimeSpan elapsed)
+    {
+        if (sessionId <= _lastRunSessionId) return;
+        _lastRunSessionId = sessionId;
+        SetProperty(ref _lastRunText, FormattableString.Invariant($"Last run {elapsed.TotalSeconds:0.000} s"), nameof(LastRunText));
+    }
     public bool CanEdit => !_disposed && _canEdit();
     public string Label { get => _definition.Label; set => Change(_definition with { Label = value ?? string.Empty }, nameof(Label)); }
     public bool IsEnabled { get => _definition.IsEnabled; set => Change(_definition with { IsEnabled = value }, nameof(IsEnabled)); }
@@ -290,7 +302,7 @@ public sealed class MacroViewModel : ViewModelBase, IDisposable, IDataErrorInfo
         new(MacroStepKind.MoveTo, "Move"), new(MacroStepKind.SavePosition, "Save position"),
         new(MacroStepKind.MouseWheel, "Mouse wheel"),
         new(MacroStepKind.FreezeMouse, "Freeze mouse"), new(MacroStepKind.UnfreezeMouse, "Unfreeze mouse"),
-        new(MacroStepKind.Wait, "Wait")
+        new(MacroStepKind.Wait, "Wait"), new(MacroStepKind.WaitForColor, "Wait for color")
     ];
 
     public MacroDefinition ToDefinition() => _definition with { Steps = Steps.Select(step => step.ToModel()).ToArray() };
@@ -537,6 +549,7 @@ public sealed class MacroViewModel : ViewModelBase, IDisposable, IDataErrorInfo
             return;
         }
         if (kind == MacroStepKind.Wait) step = step with { DurationMs = DEFAULT_WAIT_MS };
+        else if (step.IsColorWait) step = step with { MaxWaitMs = MacroValidation.DefaultColorWaitMs };
         else if (kind == MacroStepKind.MoveTo && FindPositionBefore(index) is { } position)
             step = step with { X = position.X, Y = position.Y };
         else if (kind == MacroStepKind.SavePosition)
@@ -553,7 +566,7 @@ public sealed class MacroViewModel : ViewModelBase, IDisposable, IDataErrorInfo
     {
         for (var i = Math.Min(index, Steps.Count) - 1; i >= 0; i--)
         {
-            if (Steps[i].HasCoordinates) return (Steps[i].X, Steps[i].Y);
+            if (Steps[i].Kind is MacroStepKind.MoveTo or MacroStepKind.MouseClick) return (Steps[i].X, Steps[i].Y);
         }
         return null;
     }
@@ -853,18 +866,30 @@ public sealed class MacroViewModel : ViewModelBase, IDisposable, IDataErrorInfo
     {
         var destination = SelectedStep;
         if (!CanEdit || destination?.HasCoordinates != true) return;
+        var kind = destination.Kind;
+        var picksColor = destination.IsColorWait;
         using var cancellation = new CancellationTokenSource();
         _coordinatePick = cancellation;
         try
         {
-            CoordinatePickStatus = "Point to the screen position; capturing in 3 seconds…";
+            CoordinatePickStatus = picksColor
+                ? "Point to the pixel; capturing its position and color in 3 seconds…"
+                : "Point to the screen position; capturing in 3 seconds…";
             RefreshCommands();
-            var point = await _countdown("Pick", cancellation.Token);
-            if (point is (int x, int y) && IsCaptureTarget(destination, cancellation) && destination.HasCoordinates)
+            var point = await _countdown(picksColor ? "Pick color" : "Pick", cancellation.Token);
+            if (point is (int x, int y) && IsCaptureTarget(destination, cancellation) && destination.Kind == kind)
             {
-                destination.SetPosition(x, y);
-                CoordinatePickStatus = $"Captured ({x}, {y}).";
-                _showCaptured($"✓ {x}, {y}");
+                var color = picksColor ? _readScreenPixel(x, y) : null;
+                if (picksColor && color is null)
+                {
+                    CoordinatePickStatus = $"Could not read screen pixel ({x}, {y}).";
+                    return;
+                }
+
+                destination.SetPosition(x, y, color);
+                var colorLabel = color is int rgb ? $" · {MacroValidation.FormatColor(rgb)}" : string.Empty;
+                CoordinatePickStatus = $"Captured ({x}, {y}){colorLabel}.";
+                _showCaptured($"✓ {x}, {y}{colorLabel}");
             }
             else
             {

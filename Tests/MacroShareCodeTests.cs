@@ -45,7 +45,9 @@ public sealed class MacroShareCodeTests
             new() { Kind = MacroStepKind.SavePosition, Slot = 3 },
             new() { Kind = MacroStepKind.MoveToSaved, Slot = 3 },
             new() { Kind = MacroStepKind.FreezeMouse },
-            new() { Kind = MacroStepKind.UnfreezeMouse }
+            new() { Kind = MacroStepKind.UnfreezeMouse },
+            new() { Kind = MacroStepKind.WaitForColor, X = 15, Y = 86, ColorRgb = 0x123ABC, ColorTolerance = 14, MaxWaitMs = 4500 },
+            new() { Kind = MacroStepKind.WaitForColorMismatch, X = 15, Y = 86, ColorRgb = 0x123ABC, ColorTolerance = 14, MaxWaitMs = 4500 }
         ]
     };
 
@@ -244,13 +246,28 @@ public sealed class MacroShareCodeTests
     }
 
     [Theory]
-    [InlineData("2.0", "NewerVersion")]
+    [InlineData("4.0", "NewerVersion")]
+    [InlineData("3.0", "None")]
+    [InlineData("2.0", "None")]
+    [InlineData("1.0", "None")]
     [InlineData("0.9", "Damaged")]
     [InlineData("one", "Damaged")]
     [InlineData("", "Damaged")]
     public void Import_EngineVersion_IsChecked(string engine, string expected)
     {
         Assert.Equal(expected, MacroShareCode.Import(Encode(Payload(engine, "Kind=KeyPress\nKey=E\nDurationMs=0")), Desktop).Error.ToString());
+    }
+
+    [Theory]
+    [InlineData(MacroStepKind.WaitForColor, "2.0")]
+    [InlineData(MacroStepKind.WaitForColorMismatch, "3.0")]
+    public void Export_ColorWait_UsesTheFirstCompatibleEngine(MacroStepKind kind, string engine)
+    {
+        var macro = Full with { Steps = [Full.Steps.Single(step => step.Kind == kind)] };
+        var code = MacroShareCode.Export(macro, Desktop);
+
+        Assert.StartsWith($"[Share]{Environment.NewLine}Engine={engine}{Environment.NewLine}", Decode(code));
+        Assert.Equal(macro.Steps, MacroShareCode.Import(code, Desktop).Macro!.Steps);
     }
 
     [Fact]

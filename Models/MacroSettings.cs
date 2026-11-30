@@ -54,6 +54,10 @@ public readonly record struct MacroStep
     public int Y { get; init; }
     public int Slot { get; init; }
     public int DurationMs { get; init; }
+    public int ColorRgb { get; init; }
+    public int ColorTolerance { get; init; }
+    public int MaxWaitMs { get; init; }
+    internal bool IsColorWait => Kind is MacroStepKind.WaitForColor or MacroStepKind.WaitForColorMismatch;
     public int WheelDelta { get; init; }
     public bool HorizontalWheel { get; init; }
     // Move steps only (MoveTo, MoveCursorBy, MoveMouseBy, MoveToSaved).
@@ -86,7 +90,9 @@ public enum MacroStepKind
     MoveCursorBy,
     MoveMouseBy,
     SavePosition,
-    MoveToSaved
+    MoveToSaved,
+    WaitForColor,
+    WaitForColorMismatch
 }
 
 public enum MacroSessionMode
@@ -113,7 +119,21 @@ public readonly record struct MacroSessionSnapshot(
     int RowCount,
     string? FailureReason = null,
     // The running copy during playback, so RowCount indexes the steps that actually play. Null while recording.
-    MacroDefinition? Definition = null);
+    MacroDefinition? Definition = null)
+{
+    internal TimeSpan? WaitEndsAt { get; init; }
+    internal bool PlaybackCompleted { get; init; }
+
+    internal int? RemainingWaitMs
+    {
+        get
+        {
+            if (Mode != MacroSessionMode.Playing || WaitEndsAt is not TimeSpan end) return null;
+            var milliseconds = (int)Math.Ceiling(Math.Max(0, (end - Elapsed).TotalMilliseconds));
+            return milliseconds < 1000 ? milliseconds : (milliseconds + 99) / 100 * 100;
+        }
+    }
+}
 
 public enum MacroRecordingEndReason
 {

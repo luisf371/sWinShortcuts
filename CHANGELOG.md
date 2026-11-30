@@ -7,14 +7,22 @@ All notable changes, new features, improvements, and bug fixes for **sWinShortcu
 ## Unreleased
 
 ### Added
+- **Wait for color**: macros can wait for a screen pixel to match or differ from a chosen color and stop if it takes too long.
+  - Use **Pick in 3 s** to capture the position and color together, then edit either value.
+  - **Wait for color to differ** continues when the pixel falls outside the tolerance.
+  - **Tolerance** ranges from 0 to 255 per color channel and starts at 0 for an exact match. **Max wait** starts at 3,000 ms.
+  - Update other installations before opening profiles or share codes that contain this step.
 - **Show Steps Being Played**: a new **Playback** menu option shows the step a macro is playing in a small badge beside the cursor, such as `3/12 · Move 100, 200`.
   - It is off by default and set per macro. Profiles save it as `ShowPlayingSteps`.
   - A key press or mouse click shows its hold, such as `Hold A (50 ms)`, because the down and up take under a millisecond.
   - While playback waits for you to release modifier keys or mouse buttons, the badge says so.
   - The badge shows over windowed and borderless games, not exclusive fullscreen ones. Clicks pass through it.
   - Exported macro codes leave this option out, so an imported macro starts with it off.
+- **Macro timing**: Wait, press holds, and Wait for color show a running countdown in the editor and playback badge.
+  - The footer shows macro status and step information on the left and **Last run** on the right.
 
 ### Changed & Improved
+- **Macro header**: **On** sits to the left of the macro list, and the list aligns with the shortcut field.
 - **Recorded Mouse Clicks**: a click you record now appears as a **Move** followed by one **Mouse click** step, the same as an added click. Before, it appeared as a **Move**, then separate Mouse down, Wait, **Move** and Mouse up rows.
   - The cursor can move up to 4 px between the press and the release and still record as a click. A drag keeps a **Move** to where you released it.
   - Recordings made before this change keep their extra **Move** row. Delete that row and the click shows as one step.

@@ -190,6 +190,7 @@ internal sealed class MacroPhysicalState : IMacroInputContext
 internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
 {
     internal const int EMERGENCY_STOP_VK = 0x7B;
+    private const int COLOR_POLL_INTERVAL_MS = 50;
     private sealed record Entry(Profile Owner, MacroDefinition Definition, int VirtualKey);
     private sealed record Status(MacroSessionSnapshot Value);
     private sealed record RecordingRequest(Profile Owner, Guid MacroId, int AvailableRows, TaskCompletionSource<MacroRecordingResult> Completion);
@@ -204,6 +205,7 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
     private readonly Func<(int X, int Y)> _cursor;
     private readonly (int X, int Y)[] _savedPositions = new (int, int)[MacroValidation.MaxPositionSlots];
     private readonly Func<Rectangle[]> _monitors;
+    private readonly Func<int, int, int?> _readScreenPixel;
     private readonly AutoResetEvent _wake = new(false);
     private readonly Thread _worker;
     private readonly Key[] _intendedModifiers = new Key[256];
@@ -228,7 +230,8 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
 
     internal MacroStateMachine(InputRuntimeState runtime, InputExecutor executor, MacroPhysicalState physical,
         AutoRunStateMachine autoRun, ILoggerService logger, Action prepareRecording, Func<Action, Task> onHookThread,
-        Func<(int X, int Y)>? cursor = null, Func<Rectangle[]>? monitors = null)
+        Func<(int X, int Y)>? cursor = null, Func<Rectangle[]>? monitors = null,
+        Func<int, int, int?>? readScreenPixel = null)
     {
         _runtime = runtime;
         _executor = executor;
@@ -239,6 +242,7 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
         _onHookThread = onHookThread;
         _cursor = cursor ?? ReadCursor;
         _monitors = monitors ?? WindowsInputSender.GetPhysicalMonitorBounds;
+        _readScreenPixel = readScreenPixel ?? DisplayService.ReadScreenPixel;
         _worker = new Thread(Work) { IsBackground = true, Name = "Macro playback" };
         _worker.Start();
     }
@@ -254,7 +258,7 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
     internal MacroSessionSnapshot GetSession()
     {
         var value = Volatile.Read(ref _status).Value;
-        return IsBusy && value.Mode is not MacroSessionMode.Faulted
+        return IsBusy && value.Mode is not (MacroSessionMode.Idle or MacroSessionMode.Faulted)
             ? value with { Elapsed = Stopwatch.GetElapsedTime(Volatile.Read(ref _startedAt)) }
             : value;
     }
@@ -684,12 +688,11 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
                     for (var i = 0; i < steps.Length; i++)
                     {
                         if (!CanExecute(default)) throw new OperationCanceledException();
-                        Publish(MacroSessionMode.Playing, i + 1);
                         if (_logger.IsEnabled)
                             _logger.Log($"[Macros] Playback session={_sessionId} {MacroTag} row={i + 1}/{steps.Length} action={steps[i].Kind} iteration={iteration}");
                         try
                         {
-                            Play(steps[i]);
+                            Play(steps[i], i + 1);
                         }
                         catch (Exception exception) when (exception is not OperationCanceledException)
                         {
@@ -736,7 +739,7 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
             }
             Volatile.Write(ref _recorder, null);
             _recordRequest = null;
-            Publish(cleaned ? MacroSessionMode.Idle : MacroSessionMode.Faulted);
+            Publish(cleaned ? MacroSessionMode.Idle : MacroSessionMode.Faulted, playbackCompleted: recording is null);
             if (cleaned)
             {
                 Volatile.Write(ref _requestReady, 0);
@@ -748,11 +751,15 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
         }
     }
 
-    private void Play(MacroStep step)
+    private void Play(MacroStep step, int row)
     {
+        if (step.Kind != MacroStepKind.Wait && !step.IsColorWait)
+            Publish(MacroSessionMode.Playing, row);
         switch (step.Kind)
         {
-            case MacroStepKind.Wait: Wait(step.DurationMs); break;
+            case MacroStepKind.Wait: Wait(step.DurationMs, row); break;
+            case MacroStepKind.WaitForColor:
+            case MacroStepKind.WaitForColorMismatch: WaitForColor(step, row); break;
             case MacroStepKind.KeyDown: SendKey(step.Key, true); break;
             case MacroStepKind.KeyUp: SendKey(step.Key, false); break;
             case MacroStepKind.MoveTo: MoveTo(step.X, step.Y, step.HeldButtons); break;
@@ -872,9 +879,9 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
         return completion.Task.GetAwaiter().GetResult();
     }
 
-    private void Wait(int milliseconds)
+    private void Wait(int milliseconds, int stepRow = 0)
     {
-        var start = Stopwatch.GetTimestamp();
+        var start = stepRow > 0 ? StartTimedWait(stepRow, milliseconds) : Stopwatch.GetTimestamp();
         do
         {
             if (!Current()) throw new OperationCanceledException();
@@ -882,6 +889,49 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
             if (remaining <= 0) return;
             _wake.WaitOne((int)Math.Ceiling(remaining));
         } while (true);
+    }
+
+    private void WaitForColor(MacroStep step, int row)
+    {
+        if (!_monitors().Any(monitor => monitor.Contains(step.X, step.Y)))
+        {
+            Publish(MacroSessionMode.Playing, row);
+            throw new InvalidOperationException($"Pixel ({step.X}, {step.Y}) is outside your screens.");
+        }
+
+        var waitForMatch = step.Kind == MacroStepKind.WaitForColor;
+        var start = StartTimedWait(row, step.MaxWaitMs);
+        do
+        {
+            if (!CanExecute(default)) throw new OperationCanceledException();
+            var pixel = _readScreenPixel(step.X, step.Y);
+            if (!CanExecute(default)) throw new OperationCanceledException();
+            if (pixel is not int rgb)
+                throw new InvalidOperationException($"Could not read screen pixel ({step.X}, {step.Y}).");
+
+            var remaining = step.MaxWaitMs - Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if (remaining <= 0) break;
+            var matches = Math.Abs((rgb >> 16) - (step.ColorRgb >> 16)) <= step.ColorTolerance &&
+                Math.Abs(((rgb >> 8) & 0xFF) - ((step.ColorRgb >> 8) & 0xFF)) <= step.ColorTolerance &&
+                Math.Abs((rgb & 0xFF) - (step.ColorRgb & 0xFF)) <= step.ColorTolerance;
+            if (matches == waitForMatch) return;
+
+            Wait((int)Math.Ceiling(Math.Min(remaining, COLOR_POLL_INTERVAL_MS)));
+        } while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < step.MaxWaitMs);
+
+        var condition = waitForMatch ? "match" : "differ from";
+        throw new InvalidOperationException($"Timed out after {step.MaxWaitMs} ms waiting for the pixel at ({step.X}, {step.Y}) " +
+            $"to {condition} {MacroValidation.FormatColor(step.ColorRgb)}.");
+    }
+
+    private long StartTimedWait(int row, int milliseconds)
+    {
+        var start = Stopwatch.GetTimestamp();
+        var end = milliseconds > 0
+            ? Stopwatch.GetElapsedTime(_startedAt, start) + TimeSpan.FromMilliseconds(milliseconds)
+            : (TimeSpan?)null;
+        Publish(MacroSessionMode.Playing, row, end);
+        return start;
     }
 
     // Applies a move step's held-button option: Stop fails, Wait pauses until every physical button is up, Allow continues.
@@ -950,12 +1000,16 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
     private static (int X, int Y) ReadCursor() => WindowsInputSender.TryGetPhysicalCursorPosition(out var x, out var y)
         ? (x, y) : throw new InvalidOperationException("The physical cursor position is unavailable.");
 
-    private void Publish(MacroSessionMode mode, int row = 0)
+    private void Publish(MacroSessionMode mode, int row = 0, TimeSpan? waitEndsAt = null, bool playbackCompleted = false)
     {
         var previous = Volatile.Read(ref _status).Value;
         var value = new MacroSessionSnapshot(_sessionId, _recordRequest?.Owner ?? _pending?.Owner,
             _recordRequest?.MacroId ?? _pending?.Definition.Id ?? Guid.Empty, mode,
-            Stopwatch.GetElapsedTime(_startedAt), row, _failure, _recordRequest is null ? _pending?.Definition : null);
+            Stopwatch.GetElapsedTime(_startedAt), row, _failure, _recordRequest is null ? _pending?.Definition : null)
+        {
+            WaitEndsAt = waitEndsAt,
+            PlaybackCompleted = playbackCompleted
+        };
         Volatile.Write(ref _status, new Status(value));
         // Progress is polled through GetSession; notify immediately for lifecycle/error changes.
         if (previous.SessionId != value.SessionId || previous.Mode != mode || previous.FailureReason != value.FailureReason)

@@ -25,7 +25,7 @@ public sealed class MacroStepOverlayService : IDisposable
     private CursorCountdownWindow? _window;
 
     // Dispatcher/test-thread-only state.
-    private (long SessionId, MacroSessionMode Mode, int Row) _applied;
+    private (long SessionId, MacroSessionMode Mode, int Row, int? RemainingMs) _applied;
     private MacroDefinition? _labeled;
     private string[] _labels = [];
 
@@ -102,7 +102,8 @@ public sealed class MacroStepOverlayService : IDisposable
         try
         {
             var session = _inputHookService.GetMacroSession();
-            var applied = (session.SessionId, session.Mode, session.RowCount);
+            var remaining = session.RemainingWaitMs;
+            var applied = (session.SessionId, session.Mode, session.RowCount, remaining);
             if (applied == _applied) return;
             // Stored before the window work, so a failing apply logs once instead of every frame.
             _applied = applied;
@@ -116,6 +117,8 @@ public sealed class MacroStepOverlayService : IDisposable
                     _labeled = definition;
                 }
                 text = FormatSession(session.Mode, session.RowCount, _labels);
+                if (text is not null && remaining is int remainingMs)
+                    text += $" · {MacrosViewModel.FormatWaitRemaining(remainingMs)}";
             }
             AppliedText = text;
             AppliedCount++;

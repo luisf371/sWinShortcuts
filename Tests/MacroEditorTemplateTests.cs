@@ -133,7 +133,7 @@ public sealed class MacroEditorTemplateTests
             // Same section box and header switch as the other tabs. Off disables and shades the whole body,
             // including management and the empty state, while the switch, notices and Stop stay outside it.
             var section = Assert.Single(controls.OfType<GroupBox>());
-            Assert.Equal(new Thickness(16), section.Padding);
+            Assert.Equal(new Thickness(16, 16, 16, 0), section.Padding);
             var master = Assert.Single(controls.OfType<CheckBox>(), box => AutomationProperties.GetName(box) == "Enable macros for this profile");
             Assert.Same(section.Header, master.Parent);
             var gated = Descendants(section).OfType<FrameworkElement>()
@@ -244,6 +244,28 @@ public sealed class MacroEditorTemplateTests
             var shortcutBounds = shortcutPicker.TransformToAncestor(host).TransformBounds(new Rect(shortcutPicker.RenderSize));
             Assert.True(new Rect(host.RenderSize).Contains(shortcutBounds));
             var selector = Assert.Single(controls.OfType<ComboBox>(), box => AutomationProperties.GetName(box) == "Selected macro");
+            var selectorLeft = selector.TransformToAncestor(host).Transform(new Point(0, 0)).X;
+            var switchRight = macroSwitch.TransformToAncestor(host).Transform(new Point(macroSwitch.ActualWidth, 0)).X;
+            Assert.Equal(shortcutBounds.Left, selectorLeft, precision: 6);
+            Assert.True(switchRight < selectorLeft);
+            var sessionStatus = Assert.IsType<TextBlock>(view.FindName("MacroSessionStatus"));
+            Assert.Equal($"Idle · {macro.StepCountText} · New steps go {macro.InsertionHint}", sessionStatus.Text);
+            var lastRun = Assert.IsType<TextBlock>(view.FindName("LastMacroRunTime"));
+            Assert.Equal(Visibility.Collapsed, lastRun.Visibility);
+            macro.SetLastRunElapsed(1, TimeSpan.FromMilliseconds(450));
+            await Dispatcher.Yield(DispatcherPriority.DataBind);
+            host.UpdateLayout();
+            Assert.Equal("Last run 0.450 s", lastRun.Text);
+            Assert.Equal(Visibility.Visible, lastRun.Visibility);
+            var workspace = Assert.Single(Assert.IsType<Grid>(section.Content).Children.OfType<Grid>(), grid => Grid.GetRow(grid) == 2);
+            var workspaceBottom = workspace.TranslatePoint(new Point(0, workspace.ActualHeight), host).Y;
+            var sectionBottom = section.TranslatePoint(new Point(0, section.ActualHeight - section.BorderThickness.Bottom), host).Y;
+            var statusOrigin = sessionStatus.TranslatePoint(new Point(), host);
+            var lastRunOrigin = lastRun.TranslatePoint(new Point(), host);
+            Assert.Equal(5, statusOrigin.Y - workspaceBottom, precision: 6);
+            Assert.Equal(5, sectionBottom - statusOrigin.Y - sessionStatus.ActualHeight, precision: 6);
+            Assert.Equal(statusOrigin.Y, lastRunOrigin.Y, precision: 6);
+            Assert.True(statusOrigin.X + sessionStatus.ActualWidth < lastRunOrigin.X);
             var originalEnabled = macro.IsEnabled;
             var originalDuration = macro.SelectedStep!.DurationText;
             macro.Shortcut = KeyChord.FromKey(Key.F24);
@@ -478,7 +500,7 @@ public sealed class MacroEditorTemplateTests
             var actions = menu.Items.OfType<MenuItem>().ToArray();
             // Presses come first as groups; single Down and Up steps stay in each step's Action box.
             Assert.Equal(new[] { MacroStepKind.KeyPress, MacroStepKind.MouseClick, MacroStepKind.MoveTo, MacroStepKind.SavePosition,
-                MacroStepKind.MouseWheel, MacroStepKind.FreezeMouse, MacroStepKind.UnfreezeMouse, MacroStepKind.Wait },
+                MacroStepKind.MouseWheel, MacroStepKind.FreezeMouse, MacroStepKind.UnfreezeMouse, MacroStepKind.Wait, MacroStepKind.WaitForColor },
                 actions.Select(item => (MacroStepKind)item.CommandParameter));
             Assert.Equal(new[] { "Key press", "Mouse click" }, actions.Take(2).Select(item => (string)item.Header));
             Assert.All(actions.Take(2), item => Assert.True(ToolTipService.GetShowOnDisabled(item)));
@@ -509,6 +531,47 @@ public sealed class MacroEditorTemplateTests
                 Assert.Equal(expected != (MacroStepKind)item.CommandParameter, second.SelectedStep.IsCollapsedPress);
             }
             Assert.Equal(4, macro.Steps.Count);
+
+            await Dispatcher.Yield(DispatcherPriority.DataBind);
+            host.UpdateLayout();
+            var color = Assert.Single(Descendants(view).OfType<TextBox>(), box => AutomationProperties.GetName(box) == "Target pixel color");
+            var tolerance = Assert.Single(Descendants(view).OfType<TextBox>(), box => AutomationProperties.GetName(box) == "Color tolerance");
+            var maxWait = Assert.Single(Descendants(view).OfType<TextBox>(), box => AutomationProperties.GetName(box) == "Maximum color wait in milliseconds");
+            Assert.All(new[] { color, tolerance, maxWait }, box =>
+            {
+                Assert.True(box.ActualHeight > 0);
+                Assert.True(box.TransformToAncestor(host).Transform(new Point(box.ActualWidth, 0)).X <= host.ActualWidth);
+            });
+            var toleranceRange = Assert.Single(Descendants(Assert.IsType<StackPanel>(tolerance.Parent)).OfType<TextBlock>(),
+                label => label.Text == "0 to 255");
+            Assert.True(toleranceRange.TransformToAncestor(host).Transform(new Point(toleranceRange.ActualWidth, 0)).X <= host.ActualWidth);
+            Assert.Equal(("#000000", "0", "3000"), (color.Text, tolerance.Text, maxWait.Text));
+            var mismatch = Assert.Single(Descendants(view).OfType<CheckBox>(),
+                box => AutomationProperties.GetName(box) == "Wait for color to differ");
+            Assert.False(mismatch.IsChecked);
+            mismatch.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, true);
+            await Dispatcher.Yield(DispatcherPriority.DataBind);
+            Assert.Equal(MacroStepKind.WaitForColorMismatch, second.SelectedStep!.Kind);
+            Assert.Equal(MacroStepKind.WaitForColor, second.SelectedStep.ActionChoice);
+            Assert.Equal(MacroStepKind.WaitForColor, Assert.Single(Descendants(view).OfType<ComboBox>(),
+                box => AutomationProperties.GetName(box) == "Step action").SelectedValue);
+            color.SetCurrentValue(TextBox.TextProperty, "#12AB34");
+            tolerance.SetCurrentValue(TextBox.TextProperty, "5");
+            maxWait.SetCurrentValue(TextBox.TextProperty, "4500");
+            await Dispatcher.Yield(DispatcherPriority.DataBind);
+            var colorStep = second.SelectedStep!.ToModel();
+            Assert.Equal((0x12AB34, 5, 4500), (colorStep.ColorRgb, colorStep.ColorTolerance, colorStep.MaxWaitMs));
+            mismatch.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, false);
+            await Dispatcher.Yield(DispatcherPriority.DataBind);
+            Assert.Equal(colorStep with { Kind = MacroStepKind.WaitForColor }, second.SelectedStep.ToModel());
+            tolerance.SetCurrentValue(TextBox.TextProperty, "256");
+            await Dispatcher.Yield(DispatcherPriority.DataBind);
+            Assert.Contains("0 to 255", second.SelectedStep.Error);
+            tolerance.SetCurrentValue(TextBox.TextProperty, "5");
+            maxWait.SetCurrentValue(TextBox.TextProperty, "0");
+            await Dispatcher.Yield(DispatcherPriority.DataBind);
+            Assert.Contains("Max wait", second.SelectedStep.Error);
+            maxWait.SetCurrentValue(TextBox.TextProperty, "4500");
 
             second.Shortcut = KeyChord.FromKey(Key.F6);
             second.InsertRecording(second.Steps.Count, Enumerable.Repeat(new MacroStep { Kind = MacroStepKind.Wait, DurationMs = 2 },

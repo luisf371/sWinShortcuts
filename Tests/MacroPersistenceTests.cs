@@ -82,7 +82,9 @@ public sealed class MacroPersistenceTests : IDisposable
                         new() { Kind = MacroStepKind.MouseDown, MouseButton = AppMouseButton.Left },
                         new() { Kind = MacroStepKind.MoveTo, X = 2147483647, Y = -2147483648 },
                         new() { Kind = MacroStepKind.MouseUp, MouseButton = AppMouseButton.Left },
-                        new() { Kind = MacroStepKind.MouseWheel, WheelDelta = -120, HorizontalWheel = true }
+                        new() { Kind = MacroStepKind.MouseWheel, WheelDelta = -120, HorizontalWheel = true },
+                        new() { Kind = MacroStepKind.WaitForColor, X = -15, Y = 86, ColorRgb = 0x123ABC, ColorTolerance = 14, MaxWaitMs = 4500 },
+                        new() { Kind = MacroStepKind.WaitForColorMismatch, X = -15, Y = 86, ColorRgb = 0x123ABC, ColorTolerance = 14, MaxWaitMs = 4500 }
                     ]
                 },
                 new() { Label = "Draft", Steps = [new() { Kind = MacroStepKind.KeyUp, Key = Key.Q }] }

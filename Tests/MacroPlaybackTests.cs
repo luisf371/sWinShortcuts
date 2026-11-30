@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Drawing;
 using System.Reflection;
 using System.Windows.Input;
 using sWinShortcuts.Interop;
@@ -13,6 +14,89 @@ namespace Tests;
 
 public sealed class MacroPlaybackTests
 {
+    [Fact]
+    public void Playback_Wait_ReportsTimeLeftAndKeepsFinalElapsed()
+    {
+        using var service = Create(new RecordingInputSender(), out _,
+            new MacroStep { Kind = MacroStepKind.Wait, DurationMs = 350 });
+        var completedWait = new System.Collections.Concurrent.ConcurrentQueue<MacroSessionSnapshot>();
+        service.MacroSessionChanged += (_, _) => completedWait.Enqueue(service.GetMacroSession());
+
+        Press(service, 0x75);
+        WaitUntil(() => service.GetMacroSession() is { SessionId: 1, Mode: MacroSessionMode.Idle, PlaybackCompleted: true });
+
+        Assert.Contains(completedWait, session => session is { Mode: MacroSessionMode.Playing, RowCount: 1, RemainingWaitMs: > 0 and <= 350 });
+        var completed = service.GetMacroSession();
+        Assert.True(completed.Elapsed >= TimeSpan.FromMilliseconds(350));
+        Assert.Null(completed.RemainingWaitMs);
+        Assert.Equal(completed.Elapsed, service.GetMacroSession().Elapsed);
+    }
+
+    [Theory]
+    [InlineData(MacroStepKind.WaitForColor, 0x112237, null)]
+    [InlineData(MacroStepKind.WaitForColor, 0x112238, "timed out")]
+    [InlineData(MacroStepKind.WaitForColor, null, "could not read")]
+    [InlineData(MacroStepKind.WaitForColorMismatch, 0x112238, null)]
+    [InlineData(MacroStepKind.WaitForColorMismatch, 0x112237, "differ from")]
+    [InlineData(MacroStepKind.WaitForColorMismatch, null, "could not read")]
+    public void Playback_WaitForColor_ContinuesOnlyWhenConditionIsMetAndReleasesHeldInput(MacroStepKind kind, int? pixel, string? failure)
+    {
+        var transport = FakeAutoRunTransport.MatchingForeground();
+        var runtime = new InputRuntimeState(transport);
+        runtime.SetRunning(true);
+        runtime.SetAdvancedMode(true);
+        var profile = new Profile { Name = "Game", Executable = "game.exe" };
+        profile.Macros.IsEnabled = true;
+        profile.Macros.Definitions = [new MacroDefinition
+        {
+            IsEnabled = true, ShortcutKey = Key.F6,
+            Steps =
+            [
+                new() { Kind = MacroStepKind.KeyDown, Key = Key.A },
+                new() { Kind = kind, X = -20, Y = 80, ColorRgb = 0x112233, ColorTolerance = 4, MaxWaitMs = 300 },
+                new() { Kind = MacroStepKind.KeyUp, Key = Key.A },
+                .. MacroPresses.Press(Key.B)
+            ]
+        }];
+        runtime.SetActiveProfile(profile, 1);
+        runtime.SetForegroundIdentity((IntPtr)100, 42, "game.exe", 1);
+        var sender = new RecordingInputSender();
+        var physical = new MacroPhysicalState();
+        var logger = new NullLoggerService();
+        using var executor = new InputExecutor(runtime, sender, logger, macroInputContext: physical);
+        executor.Start();
+        using var random = new ThreadLocal<Random>(() => new Random(1));
+        var autoRun = new AutoRunStateMachine(runtime, executor, random, logger, transport);
+        var firstPixel = kind == MacroStepKind.WaitForColor ? 0x112239 : 0x112237;
+        var samples = 0;
+        using var macros = new MacroStateMachine(runtime, executor, physical, autoRun, logger, () => { },
+            action => { action(); return Task.CompletedTask; },
+            monitors: () => [new Rectangle(-100, -100, 300, 300)],
+            readScreenPixel: (x, y) =>
+            {
+                Assert.Equal((-20, 80), (x, y));
+                return ++samples == 1 ? firstPixel : pixel;
+            });
+        macros.Rebuild(profile, null, 0, 0, 0);
+        Assert.True(macros.HandleKey(0x75, true, physical.KeyState(0x75)));
+        Assert.True(macros.HandleKey(0x75, false, physical.KeyState(0x75)));
+        WaitUntil(() => macros.GetSession() is { SessionId: 1, Mode: MacroSessionMode.Idle } && !macros.IsBusy);
+
+        Assert.True(samples >= 2);
+        Assert.Equal(new[] { true, false }, sender.Transitions.Where(entry => entry.Key == Key.A).Select(entry => entry.IsDown));
+        if (failure is null)
+        {
+            Assert.Null(macros.GetSession().FailureReason);
+            Assert.Contains(sender.Transitions, entry => entry.Key == Key.B && entry.IsDown);
+        }
+        else
+        {
+            Assert.Contains("Step 2/", macros.GetSession().FailureReason);
+            Assert.Contains(failure, macros.GetSession().FailureReason, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(sender.Transitions, entry => entry.Key == Key.B);
+        }
+    }
+
     [Fact]
     public void Playback_InputFails_RetainsFailingStepAfterCleanup()
     {

@@ -238,6 +238,9 @@ internal static class NativeMethods
     internal static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
 
     [DllImport("gdi32.dll")]
+    internal static extern uint GetPixel(IntPtr hdc, int x, int y);
+
+    [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool SetDeviceGammaRamp(IntPtr hdc, ref GammaRamp ramp);
 
