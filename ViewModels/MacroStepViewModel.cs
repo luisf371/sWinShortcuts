@@ -8,6 +8,7 @@ using System.Windows.Input;
 using sWinShortcuts.Converters;
 using sWinShortcuts.Models;
 using sWinShortcuts.Utilities;
+using Color = System.Windows.Media.Color;
 using MouseButton = sWinShortcuts.Models.MouseButton;
 
 namespace sWinShortcuts.ViewModels;
@@ -26,6 +27,9 @@ public sealed class MacroStepViewModel : ViewModelBase, IDataErrorInfo
     private string _yText;
     private string _durationText;
     private string _wheelDeltaText;
+    private string _colorText;
+    private string _colorToleranceText;
+    private string _maxWaitText;
     private MacroStepViewModel? _collapsedWait;
     private int _collapsedDurationMs;
     private string _collapsedError = string.Empty;
@@ -36,6 +40,7 @@ public sealed class MacroStepViewModel : ViewModelBase, IDataErrorInfo
     public static IReadOnlyList<KeyValuePair<int, string>> SlotOptions { get; } =
         Enumerable.Range(1, MacroValidation.MaxPositionSlots)
             .Select(slot => new KeyValuePair<int, string>(slot, FormatSlot(slot))).ToArray();
+    public static string ColorToleranceRange => FormattableString.Invariant($"0 to {MacroValidation.MaxColorTolerance}");
 
     public MacroStepViewModel(MacroStep step, Func<bool> canEdit, Func<MacroStepViewModel, (int X, int Y)?> positionBefore,
         Func<MacroStepViewModel, int> savedSlotBefore)
@@ -48,6 +53,9 @@ public sealed class MacroStepViewModel : ViewModelBase, IDataErrorInfo
         _yText = step.Y.ToString(CultureInfo.InvariantCulture);
         _durationText = step.DurationMs.ToString(CultureInfo.InvariantCulture);
         _wheelDeltaText = step.WheelDelta.ToString(CultureInfo.InvariantCulture);
+        _colorText = MacroValidation.FormatColor(step.ColorRgb);
+        _colorToleranceText = step.ColorTolerance.ToString(CultureInfo.InvariantCulture);
+        _maxWaitText = step.MaxWaitMs.ToString(CultureInfo.InvariantCulture);
     }
 
     public event EventHandler? Changed;
@@ -70,7 +78,8 @@ public sealed class MacroStepViewModel : ViewModelBase, IDataErrorInfo
             if (!_canEdit()) return;
             if (HasOffset && Kind != value) _lastOffsetKind = Kind;
 
-            var isPosition = value is MacroStepKind.MoveTo or MacroStepKind.MouseClick;
+            var isColorWait = value is MacroStepKind.WaitForColor or MacroStepKind.WaitForColorMismatch;
+            var isPosition = isColorWait || value is MacroStepKind.MoveTo or MacroStepKind.MouseClick;
             var isOffset = value is MacroStepKind.MoveCursorBy or MacroStepKind.MoveMouseBy;
             var groupChanged = HasCoordinates != isPosition || HasOffset != isOffset;
             var coordinates = (X, Y);
@@ -99,6 +108,8 @@ public sealed class MacroStepViewModel : ViewModelBase, IDataErrorInfo
                 Key = _step.Key == Key.None ? Key.A : _step.Key,
                 MouseButton = _step.MouseButton ?? sWinShortcuts.Models.MouseButton.Left,
                 WheelDelta = _step.WheelDelta == 0 ? 120 : _step.WheelDelta,
+                MaxWaitMs = isColorWait && _step.MaxWaitMs == 0
+                    ? MacroValidation.DefaultColorWaitMs : _step.MaxWaitMs,
                 // A 0 ms Wait does nothing (an auto-hold Key press converts to one); start it like a new Wait step.
                 DurationMs = value == MacroStepKind.Wait && _step.DurationMs == 0 ? MacroViewModel.DEFAULT_WAIT_MS : _step.DurationMs
             }, resetCoordinateText: groupChanged);
@@ -115,22 +126,39 @@ public sealed class MacroStepViewModel : ViewModelBase, IDataErrorInfo
     // Wheel direction picker: the radio being cleared writes false, which is ignored.
     public bool IsVerticalWheel { get => !HorizontalWheel; set { if (value) HorizontalWheel = false; } }
     public bool IsHorizontalWheel { get => HorizontalWheel; set { if (value) HorizontalWheel = true; } }
-    public string XText { get => _xText; set => ChangeNumberText(ref _xText, value); }
-    public string YText { get => _yText; set => ChangeNumberText(ref _yText, value); }
-    public string DurationText { get => _durationText; set => ChangeNumberText(ref _durationText, value); }
-    public string WheelDeltaText { get => _wheelDeltaText; set => ChangeNumberText(ref _wheelDeltaText, value); }
+    public string XText { get => _xText; set => ChangeFieldText(ref _xText, value); }
+    public string YText { get => _yText; set => ChangeFieldText(ref _yText, value); }
+    public string DurationText { get => _durationText; set => ChangeFieldText(ref _durationText, value); }
+    public string WheelDeltaText { get => _wheelDeltaText; set => ChangeFieldText(ref _wheelDeltaText, value); }
+    public string ColorText { get => _colorText; set => ChangeFieldText(ref _colorText, value); }
+    public string ColorToleranceText { get => _colorToleranceText; set => ChangeFieldText(ref _colorToleranceText, value); }
+    public string MaxWaitText { get => _maxWaitText; set => ChangeFieldText(ref _maxWaitText, value); }
+    public Color ColorPreview => Color.FromRgb((byte)(_step.ColorRgb >> 16), (byte)(_step.ColorRgb >> 8), (byte)_step.ColorRgb);
     public bool HasKey => Kind is MacroStepKind.KeyPress or MacroStepKind.KeyDown or MacroStepKind.KeyUp;
     public bool HasMouseButton => Kind is MacroStepKind.MouseClick or MacroStepKind.MouseDown or MacroStepKind.MouseUp;
-    public bool HasCoordinates => Kind is MacroStepKind.MouseClick or MacroStepKind.MoveTo;
+    public bool HasCoordinates => IsColorWait || Kind is MacroStepKind.MouseClick or MacroStepKind.MoveTo;
+    public bool IsColorWait => _step.IsColorWait;
+    public bool WaitForColorMismatch
+    {
+        get => Kind == MacroStepKind.WaitForColorMismatch;
+        set
+        {
+            if (IsColorWait && value != WaitForColorMismatch)
+                Kind = value ? MacroStepKind.WaitForColorMismatch : MacroStepKind.WaitForColor;
+        }
+    }
+    public string PositionPickHint => IsColorWait
+        ? "Point at the pixel. Its position and color are captured after 3 seconds."
+        : "Point at the spot on screen. The position is captured after 3 seconds.";
     public bool HasOffset => Kind is MacroStepKind.MoveCursorBy or MacroStepKind.MoveMouseBy;
     public bool HasSlot => Kind is MacroStepKind.SavePosition or MacroStepKind.MoveToSaved;
     public bool IsMove => Kind is MacroStepKind.MoveTo or MacroStepKind.MoveCursorBy or MacroStepKind.MoveMouseBy or MacroStepKind.MoveToSaved;
     public MacroStepKind ActionChoice
     {
-        get => IsMove ? MacroStepKind.MoveTo : Kind;
+        get => IsMove ? MacroStepKind.MoveTo : IsColorWait ? MacroStepKind.WaitForColor : Kind;
         set
         {
-            if (value != MacroStepKind.MoveTo || !IsMove) Kind = value;
+            if (value != ActionChoice) Kind = value;
         }
     }
     public bool MoveIsPosition { get => Kind == MacroStepKind.MoveTo; set { if (value) Kind = MacroStepKind.MoveTo; } }
@@ -167,6 +195,7 @@ public sealed class MacroStepViewModel : ViewModelBase, IDataErrorInfo
         MacroStepKind.MoveTo or MacroStepKind.MoveCursorBy or MacroStepKind.MoveMouseBy or MacroStepKind.MoveToSaved => "Move",
         MacroStepKind.SavePosition => "Save position",
         MacroStepKind.MouseWheel => "Mouse wheel",
+        MacroStepKind.WaitForColor or MacroStepKind.WaitForColorMismatch => "Wait for color",
         MacroStepKind.FreezeMouse => "Freeze mouse", MacroStepKind.UnfreezeMouse => "Unfreeze mouse", _ => "Wait"
     };
 
@@ -179,6 +208,8 @@ public sealed class MacroStepViewModel : ViewModelBase, IDataErrorInfo
         MacroStepKind.MouseClick => $"{ButtonText(step.MouseButton)} at {PositionText(step)}",
         MacroStepKind.MouseDown or MacroStepKind.MouseUp => ButtonText(step.MouseButton),
         MacroStepKind.MoveTo => PositionText(step),
+        MacroStepKind.WaitForColor => $"{MacroValidation.FormatColor(step.ColorRgb)} at {PositionText(step)}",
+        MacroStepKind.WaitForColorMismatch => $"Differs from {MacroValidation.FormatColor(step.ColorRgb)} at {PositionText(step)}",
         MacroStepKind.SavePosition => FormatSlot(step.Slot),
         MacroStepKind.MoveToSaved => $"to saved {FormatSlot(step.Slot)}",
         MacroStepKind.MoveCursorBy or MacroStepKind.MoveMouseBy =>
@@ -190,6 +221,7 @@ public sealed class MacroStepViewModel : ViewModelBase, IDataErrorInfo
     {
         MacroStepKind.KeyPress or MacroStepKind.MouseClick => DurationMs == 0 ? "auto hold" : $"{MillisecondsText} hold",
         MacroStepKind.Wait => IsPressHold ? $"{MillisecondsText} hold" : MillisecondsText,
+        MacroStepKind.WaitForColor or MacroStepKind.WaitForColorMismatch => FormattableString.Invariant($"Up to {_step.MaxWaitMs} ms"),
         _ when HasHeldButtons && HeldButtons == MacroHeldButtonPolicy.Wait => "waits for buttons",
         _ when HasHeldButtons && HeldButtons == MacroHeldButtonPolicy.Allow => "moves while held",
         _ => string.Empty
@@ -231,6 +263,8 @@ public sealed class MacroStepViewModel : ViewModelBase, IDataErrorInfo
         MacroStepKind.SavePosition => "Remembers where the cursor is now in the chosen slot. A later Move set to Saved returns there.",
         MacroStepKind.MoveToSaved => "Moves the cursor back to the position saved in the chosen slot, like a move to a position. Stops if that spot is no longer on a screen.",
         MacroStepKind.MouseWheel => "120 is one notch. Negative values scroll down or left.",
+        MacroStepKind.WaitForColor => "Waits for the visible pixel to match this color. Stops the macro if it takes longer than Max wait.",
+        MacroStepKind.WaitForColorMismatch => "Waits for the visible pixel to differ from this color. Stops the macro if it takes longer than Max wait.",
         MacroStepKind.FreezeMouse => "Blocks your physical mouse movement until an Unfreeze mouse step or the end of the macro. " +
             "The macro's own cursor moves still work; F12 stops playback. Some games read the mouse directly and may still see movement.",
         MacroStepKind.UnfreezeMouse => "Lets your physical mouse move the cursor again.",
@@ -253,10 +287,14 @@ public sealed class MacroStepViewModel : ViewModelBase, IDataErrorInfo
         HasOffset && (!IsNumber(XText) || !IsNumber(YText)) ? "Offsets must be signed whole numbers." :
         HasDuration && !IsNumber(DurationText) ? "Duration must be a whole number of milliseconds." :
         IsWheel && !IsNumber(WheelDeltaText) ? "Wheel delta must be a signed whole number." :
+        IsColorWait && !MacroValidation.TryParseColor(ColorText, out _) ? "Enter a color as #RRGGBB." :
+        IsColorWait && !IsNumber(ColorToleranceText) ? $"Tolerance must be a whole number from {ColorToleranceRange}." :
+        IsColorWait && !IsNumber(MaxWaitText) ? "Max wait must be a whole number of milliseconds." :
         MacroValidation.GetStepError(_step) ?? string.Empty;
     public string this[string columnName] => Error;
 
-    public void SetPosition(int x, int y) => Change(_step with { X = x, Y = y }, string.Empty);
+    public void SetPosition(int x, int y, int? colorRgb = null) =>
+        Change(_step with { X = x, Y = y, ColorRgb = colorRgb ?? _step.ColorRgb }, string.Empty);
 
     // Presentation only, like SetCollapsedWait: the editor classifies holds from the surrounding rows.
     internal void SetPressHold(bool value)
@@ -335,6 +373,17 @@ public sealed class MacroStepViewModel : ViewModelBase, IDataErrorInfo
         if (previous.Y != Y || resetCoordinateText) _yText = Y.ToString(CultureInfo.InvariantCulture);
         if (previous.DurationMs != DurationMs) _durationText = DurationMs.ToString(CultureInfo.InvariantCulture);
         if (previous.WheelDelta != WheelDelta) _wheelDeltaText = WheelDelta.ToString(CultureInfo.InvariantCulture);
+        if (IsColorWait && propertyName == string.Empty)
+        {
+            _colorText = MacroValidation.FormatColor(_step.ColorRgb);
+            OnPropertyChanged(nameof(ColorText));
+            OnPropertyChanged(nameof(ColorPreview));
+        }
+        if (previous.MaxWaitMs != _step.MaxWaitMs)
+        {
+            _maxWaitText = _step.MaxWaitMs.ToString(CultureInfo.InvariantCulture);
+            OnPropertyChanged(nameof(MaxWaitText));
+        }
         OnPropertyChanged(nameof(XText));
         OnPropertyChanged(nameof(YText));
         OnPropertyChanged(nameof(DurationText));
@@ -362,6 +411,9 @@ public sealed class MacroStepViewModel : ViewModelBase, IDataErrorInfo
             OnPropertyChanged(nameof(HasKey));
             OnPropertyChanged(nameof(HasMouseButton));
             OnPropertyChanged(nameof(HasCoordinates));
+            OnPropertyChanged(nameof(IsColorWait));
+            OnPropertyChanged(nameof(WaitForColorMismatch));
+            OnPropertyChanged(nameof(PositionPickHint));
             OnPropertyChanged(nameof(HasOffset));
             OnPropertyChanged(nameof(HasSlot));
             OnPropertyChanged(nameof(Slot));
@@ -384,17 +436,24 @@ public sealed class MacroStepViewModel : ViewModelBase, IDataErrorInfo
 
     private static bool IsNumber(string text) => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out _);
 
-    private void ChangeNumberText(ref string field, string value, [CallerMemberName] string? propertyName = null)
+    private void ChangeFieldText(ref string field, string value, [CallerMemberName] string? propertyName = null)
     {
         if (!_canEdit() || !SetProperty(ref field, value, propertyName)) return;
-        if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number))
+        var parsed = propertyName == nameof(ColorText)
+            ? MacroValidation.TryParseColor(value, out var number)
+            : int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out number);
+        if (parsed)
         {
             _step = propertyName switch
             {
                 nameof(XText) => _step with { X = number }, nameof(YText) => _step with { Y = number },
                 nameof(DurationText) => _step with { DurationMs = number }, nameof(WheelDeltaText) => _step with { WheelDelta = number },
+                nameof(ColorText) => _step with { ColorRgb = number },
+                nameof(ColorToleranceText) => _step with { ColorTolerance = number },
+                nameof(MaxWaitText) => _step with { MaxWaitMs = number },
                 _ => _step
             };
+            if (propertyName == nameof(ColorText)) OnPropertyChanged(nameof(ColorPreview));
         }
         OnPropertyChanged(nameof(Error));
         OnPropertyChanged(nameof(DisplayError));

@@ -32,7 +32,9 @@ internal static class MacroShareCode
     // Engine version of the payload. Bump EngineMinor when a code can hold something older builds may skip
     // (a new optional key). Bump EngineMajor, and reset EngineMinor, when older builds would misread a code
     // (a new step kind, or a changed meaning), so they refuse it.
-    internal const int EngineMajor = 1, EngineMinor = 0;
+    internal const int EngineMajor = 3, EngineMinor = 0;
+    private const int ColorWaitEngineMajor = 2;
+    private const int LegacyEngineMajor = 1, LegacyEngineMinor = 0;
     internal const string Prefix = "SWSM:";
     internal const string Suffix = ":74656B6B79:"; // ASCII hex for "tekky".
     private const string ShareSection = "Share";
@@ -48,7 +50,9 @@ internal static class MacroShareCode
         }
 
         var document = new IniDocument();
-        document.SetValue(ShareSection, "Engine", FormattableString.Invariant($"{EngineMajor}.{EngineMinor}"));
+        var major = GetRequiredEngineMajor(macro);
+        var minor = major == EngineMajor ? EngineMinor : LegacyEngineMinor;
+        document.SetValue(ShareSection, "Engine", FormattableString.Invariant($"{major}.{minor}"));
         document.SetValue(ShareSection, "Desktop", FormatDesktop(monitors));
         IniProfileStore.WriteMacroDefinition(document, MacroSection, macro, includeIdentity: false);
 
@@ -82,7 +86,7 @@ internal static class MacroShareCode
         }
 
         var document = IniDocument.Parse(payload);
-        if (!TryParseEngine(document.GetValue(ShareSection, "Engine"), out var major, out var minor) || major < EngineMajor)
+        if (!TryParseEngine(document.GetValue(ShareSection, "Engine"), out var major, out var minor) || major < LegacyEngineMajor)
         {
             return Failed(MacroImportError.Damaged);
         }
@@ -97,20 +101,33 @@ internal static class MacroShareCode
             var indexedSections = new HashSet<string>(
                 document.SectionNames.Where(IniProfileStore.IsIndexedMacroSection), StringComparer.OrdinalIgnoreCase);
             macro = IniProfileStore.ReadMacroDefinition(document, MacroSection, indexedSections, includeIdentity: false);
-            if (indexedSections.Count != 0 || MacroValidation.GetFormatError(macro) is not null)
+            if (indexedSections.Count != 0 || major < GetRequiredEngineMajor(macro) ||
+                MacroValidation.GetFormatError(macro) is not null)
             {
                 throw new FormatException("The code holds more than one macro or an invalid one.");
             }
         }
         catch (FormatException)
         {
-            return Failed(minor > EngineMinor ? MacroImportError.NewerMinor : MacroImportError.Damaged);
+            var supportedMinor = major == EngineMajor ? EngineMinor : LegacyEngineMinor;
+            return Failed(minor > supportedMinor ? MacroImportError.NewerMinor : MacroImportError.Damaged);
         }
 
-        var offScreen = macro.Steps.Count(step => step.Kind is MacroStepKind.MoveTo or MacroStepKind.MouseClick &&
+        var offScreen = macro.Steps.Count(step => (step.IsColorWait || step.Kind is MacroStepKind.MoveTo or MacroStepKind.MouseClick) &&
             !monitors.Any(monitor => monitor.Contains(step.X, step.Y)));
         var layoutDiffers = !string.Equals(document.GetValue(ShareSection, "Desktop"), FormatDesktop(monitors), StringComparison.Ordinal);
         return new MacroImportResult(macro, MacroImportError.None, layoutDiffers, offScreen);
+    }
+
+    private static int GetRequiredEngineMajor(MacroDefinition macro)
+    {
+        var major = LegacyEngineMajor;
+        foreach (var step in macro.Steps)
+        {
+            if (step.Kind == MacroStepKind.WaitForColorMismatch) return EngineMajor;
+            if (step.Kind == MacroStepKind.WaitForColor) major = ColorWaitEngineMajor;
+        }
+        return major;
     }
 
     private static string? DecodePayload(ReadOnlySpan<char> text)

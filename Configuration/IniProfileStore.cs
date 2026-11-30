@@ -483,6 +483,19 @@ public sealed class IniProfileStore : IProfileStore
             case MacroStepKind.Wait:
                 step = step with { DurationMs = ReadMacroInt(document, section, "DurationMs") };
                 break;
+            case MacroStepKind.WaitForColor:
+            case MacroStepKind.WaitForColorMismatch:
+                if (!MacroValidation.TryParseColor(ReadMacroString(document, section, "Color"), out var rgb))
+                    throw InvalidMacroField(section, "Color");
+                step = step with
+                {
+                    X = ReadMacroInt(document, section, "X"),
+                    Y = ReadMacroInt(document, section, "Y"),
+                    ColorRgb = rgb,
+                    ColorTolerance = ReadMacroInt(document, section, "Tolerance"),
+                    MaxWaitMs = ReadMacroInt(document, section, "MaxWaitMs")
+                };
+                break;
             case MacroStepKind.MouseClick:
             case MacroStepKind.MouseDown:
             case MacroStepKind.MouseUp:
@@ -611,6 +624,14 @@ public sealed class IniProfileStore : IProfileStore
                     break;
                 case MacroStepKind.Wait:
                     document.SetInt32(stepSection, "DurationMs", step.DurationMs);
+                    break;
+                case MacroStepKind.WaitForColor:
+                case MacroStepKind.WaitForColorMismatch:
+                    document.SetInt32(stepSection, "X", step.X);
+                    document.SetInt32(stepSection, "Y", step.Y);
+                    document.SetString(stepSection, "Color", MacroValidation.FormatColor(step.ColorRgb));
+                    document.SetInt32(stepSection, "Tolerance", step.ColorTolerance);
+                    document.SetInt32(stepSection, "MaxWaitMs", step.MaxWaitMs);
                     break;
                 case MacroStepKind.MouseClick:
                 case MacroStepKind.MouseDown:

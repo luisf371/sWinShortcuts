@@ -205,12 +205,12 @@ and sprint keys: wheel output can interrupt those background holds.
 Open an application profile's **Macros** tab, immediately after **Advanced**. Enable
 macros for the profile, choose **New**, give the macro a label, and assign its key or mouse
 button with optional Ctrl/Alt/Shift/Win modifiers. New macros start enabled; clear
-**On** beside the macro list to keep one from responding. Playback requires
+**On** to the left of the macro list to keep one from responding. Playback requires
 **Advanced Mode** and runs only while that profile's application is in the foreground.
 Shortcut conflicts and incomplete sequences are shown in the editor and cannot run.
 
-Two header rows sit above the sequence. The first picks the macro: the macro list, its own
-**On** switch and status (**Ready**, **Off**, a short reason, or **Fix step N** when one step
+Two header rows sit above the sequence. The first holds the macro's **On** switch, the
+macro list, and its status (**Ready**, **Off**, a short reason, or **Fix step N** when one step
 needs attention), **New…**, and **⋯** for **Rename…**, **Duplicate**, **Export to clipboard**,
 **Import from clipboard**, **Clear all steps…**, and **Delete macro…**. The second sets when it runs: the Ctrl/Alt/Shift/Win modifiers, the key or
 mouse button, and the **Playback** button, whose label shows what is set (for example **Once**
@@ -219,7 +219,8 @@ again**, **Start when released** or **Start when pressed**, **Stop when the mous
 **Show steps being played**. The label leaves out **Show steps being played** so it fits the row.
 **Delete macro…** asks first when the macro has steps. Duplicating a macro adds the next
 available number to its name, such as **Ammo 1** and **Ammo 2**, and the copy starts off
-without a shortcut.
+without a shortcut. **Last run** below the step editor shows the selected macro's elapsed
+time, including any loop passes. It stays visible until you close sWinShortcuts.
 
 **Export to clipboard** copies the selected macro as a code that starts with `SWSM:` and ends with
 `:74656B6B79:`. **Import from clipboard** accepts one complete code at a time. Line breaks between the
@@ -271,6 +272,20 @@ explicit key/button down and up events, waits, cursor moves (to a position or by
 horizontal scrolling, and **Freeze mouse**/**Unfreeze mouse** steps. Waits and holds keep their
 entered durations. Down/up sequences must balance before playback is enabled.
 
+**Wait for color** checks one visible screen pixel before proceeding. Use **Pick in 3 s**
+and point at the pixel to capture its X, Y, and color together. You can edit the signed
+screen coordinates and the `#RRGGBB` color afterward. **Tolerance** allows a difference
+of 0 to 255 per red, green, and blue channel. The default of 0 requires an exact match.
+Turn on **Wait for color to differ** to continue as soon as any channel exceeds the
+tolerance. At 255, every readable color matches, so this option always waits until timeout.
+**Max wait** starts at 3,000 ms and accepts 1 to 3,600,000 ms. The macro stops if the
+wait times out or the pixel cannot be read. A window or overlay covering the point can
+affect the color the step reads.
+
+In the profile INI, the step uses `Kind=WaitForColor` or `Kind=WaitForColorMismatch`,
+with `X`, `Y`, `Color`, `Tolerance`, and `MaxWaitMs`. Update sWinShortcuts before
+opening profiles or share codes that contain the step in another installation.
+
 One-step Key press and Mouse click steps from older versions convert automatically when a profile
 loads or a code is imported: an automatic hold becomes 50 ms, and a mouse click becomes a **Move**
 to its position followed by the click. A step that can't convert shows "replace this old Key press
@@ -320,7 +335,8 @@ requested pixel before continuing.
 **Show steps being played** is a per-macro option, off by default. While the macro plays, a small
 badge beside the cursor shows the step number and the step, such as `3/12 · Move 100, 200`. A key
 press or mouse click shows its hold, such as `Hold A (50 ms)`, because its down and up take under a
-millisecond. When playback waits for you to release modifier keys or mouse buttons, the badge says
+millisecond. The editor and the badge show time left during a Wait, a press hold, or a color wait.
+When playback waits for you to release modifier keys or mouse buttons, the badge says
 so. Clicks pass through the badge, and it never takes focus. It shows over windowed and borderless
 games, not exclusive fullscreen ones.
 

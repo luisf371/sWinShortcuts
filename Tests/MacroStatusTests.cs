@@ -101,9 +101,13 @@ public sealed class MacroStatusTests(ITestOutputHelper output)
         var validations = 0;
         input.MacroShortcutError = (_, _) => { validations++; return null; };
         // Progress changes no longer raise an event per row; the existing timer polls it.
-        input.MacroSession = input.MacroSession with { RowCount = 27, Elapsed = TimeSpan.FromSeconds(2) };
+        input.MacroSession = input.MacroSession with
+        {
+            RowCount = 27, Elapsed = TimeSpan.FromSeconds(2),
+            WaitEndsAt = mode == MacroSessionMode.Playing ? TimeSpan.FromSeconds(3.5) : null
+        };
         // Recording counts captured steps; playback names the step it is on out of the macro's total.
-        var progress = mode == MacroSessionMode.Recording ? "00:02 · 27 steps" : "00:02 · step 27 of 30";
+        var progress = mode == MacroSessionMode.Recording ? "00:02 · 27 steps" : "1.5 s left · step 27 of 30";
         var started = Stopwatch.GetTimestamp();
         while (!editor.SessionStatus.Contains(progress) && Stopwatch.GetElapsedTime(started).TotalSeconds < 3)
             await Task.Delay(10);
@@ -113,6 +117,35 @@ public sealed class MacroStatusTests(ITestOutputHelper output)
         input.RaiseMacroSessionChanged();
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         Assert.Equal("Idle", editor.SessionStatus);
+    });
+
+    [Fact]
+    public Task Playback_CompletionsBeforeUiRefresh_KeepEachMacrosOwnTime() => MacroRecordingLifetimeTests.RunOnStaAsync(async () =>
+    {
+        var profile = new Profile { Name = "Game", Executable = "game.exe" };
+        var first = new MacroDefinition { Label = "First" };
+        var second = new MacroDefinition { Label = "Second" };
+        profile.Macros.Definitions = [first, second];
+        var store = new InMemoryProfileStore();
+        store.Profiles.Add(profile);
+        var input = new FakeInputHookService();
+        using var vm = new MainViewModel(new ProfileManager(store), new FakeDialogService(), new FakeDisplayService(),
+            new RecordingColorControlService(), inputHookService: input, dispatcher: Dispatcher.CurrentDispatcher);
+        await vm.InitializeAsync();
+
+        input.MacroSession = new MacroSessionSnapshot(1, profile, first.Id, MacroSessionMode.Idle, TimeSpan.FromMilliseconds(820), 0,
+            Definition: first) { PlaybackCompleted = true };
+        input.RaiseMacroSessionChanged();
+        input.MacroSession = new MacroSessionSnapshot(2, profile, second.Id, MacroSessionMode.Idle, TimeSpan.FromSeconds(3), 0,
+            Definition: second) { PlaybackCompleted = true };
+        input.RaiseMacroSessionChanged();
+        input.MacroSession = new(3, profile, first.Id, MacroSessionMode.Idle, TimeSpan.FromSeconds(10), 0);
+        input.RaiseMacroSessionChanged();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+
+        var editor = vm.Profiles.Single(p => ReferenceEquals(p.Model, profile)).Macros;
+        Assert.Equal("Last run 0.820 s", editor.Definitions[0].LastRunText);
+        Assert.Equal("Last run 3.000 s", editor.Definitions[1].LastRunText);
     });
 
     [Fact]

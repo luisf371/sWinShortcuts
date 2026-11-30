@@ -567,7 +567,8 @@ public sealed class MacroCollapseTests
     public void ActionOptions_ExcludesKeyPressAndMouseClick()
     {
         Assert.Equal(new[] { MacroStepKind.KeyDown, MacroStepKind.KeyUp, MacroStepKind.MouseDown, MacroStepKind.MouseUp, MacroStepKind.MoveTo,
-            MacroStepKind.SavePosition, MacroStepKind.MouseWheel, MacroStepKind.FreezeMouse, MacroStepKind.UnfreezeMouse, MacroStepKind.Wait },
+            MacroStepKind.SavePosition, MacroStepKind.MouseWheel, MacroStepKind.FreezeMouse, MacroStepKind.UnfreezeMouse,
+            MacroStepKind.Wait, MacroStepKind.WaitForColor },
             MacroViewModel.ActionOptions.Select(option => option.Key));
     }
 

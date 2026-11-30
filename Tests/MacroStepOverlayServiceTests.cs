@@ -64,6 +64,23 @@ public sealed class MacroStepOverlayServiceTests
     }
 
     [Fact]
+    public void Waiting_SameRow_UpdatesTheCountdownWhenTimeChanges()
+    {
+        var input = new FakeInputHookService();
+        using var service = new MacroStepOverlayService(new NullLoggerService(), input, action => action());
+        var definition = Shown with { Steps = [.. Shown.Steps] };
+        definition.Steps[3] = new() { Kind = MacroStepKind.WaitForColor, ColorRgb = 0x123456, MaxWaitMs = 2_000 };
+        var wait = Session(1, MacroSessionMode.Playing, 4, definition) with { WaitEndsAt = TimeSpan.FromSeconds(2) };
+
+        Raise(input, wait);
+        Assert.Equal("4/5 · Wait for color #123456 at 0, 0 · 2.0 s left", service.AppliedText);
+        Raise(input, wait with { Elapsed = TimeSpan.FromMilliseconds(63) });
+        Assert.Equal(1, service.AppliedCount);
+        Raise(input, wait with { Elapsed = TimeSpan.FromMilliseconds(1_250) });
+        Assert.Equal("4/5 · Wait for color #123456 at 0, 0 · 750 ms left", service.AppliedText);
+    }
+
+    [Fact]
     public void SameSessionModeAndRow_DedupsApply_AndLoopWrapUpdatesText()
     {
         var input = new FakeInputHookService();

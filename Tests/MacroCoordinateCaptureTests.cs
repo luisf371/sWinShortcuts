@@ -13,9 +13,11 @@ public sealed class MacroCoordinateCaptureTests
     private TaskCompletionSource<(int X, int Y)?>? _ruler;
     private bool? _rulerRaw;
 
-    private MacroViewModel Create(params MacroStep[] steps)
+    private MacroViewModel Create(params MacroStep[] steps) => Create(null, steps);
+
+    private MacroViewModel Create(Func<int, int, int?>? readScreenPixel, params MacroStep[] steps)
     {
-        var macro = new MacroViewModel(new MacroDefinition { Steps = steps }, () => true);
+        var macro = new MacroViewModel(new MacroDefinition { Steps = steps }, () => true, readScreenPixel);
         macro.ConfigureCoordinateCapture(
             (caption, token) =>
             {
@@ -32,6 +34,39 @@ public sealed class MacroCoordinateCaptureTests
                 return _ruler.Task;
             });
         return macro;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PickCoordinates_ColorStep_UpdatesPositionAndColorTogether(bool canReadColor)
+    {
+        using var macro = Create((x, y) =>
+        {
+            Assert.Equal((-20, 80), (x, y));
+            return canReadColor ? 0x123ABC : null;
+        }, new MacroStep { Kind = MacroStepKind.WaitForColor, X = 1, Y = 2, MaxWaitMs = 900, ColorTolerance = 12 });
+        var step = macro.SelectedStep!;
+        step.ColorText = "#invalid";
+        Assert.Contains("color", step.Error, StringComparison.OrdinalIgnoreCase);
+
+        var pick = macro.PickCoordinatesCommand.ExecuteAsync(null);
+        _countdown.SetResult((-20, 80));
+        await pick;
+
+        Assert.Equal((900, 12), (step.ToModel().MaxWaitMs, step.ToModel().ColorTolerance));
+        if (canReadColor)
+        {
+            Assert.Equal((-20, 80, 0x123ABC), (step.X, step.Y, step.ToModel().ColorRgb));
+            Assert.Equal("#123ABC", step.ColorText);
+            Assert.Empty(step.Error);
+        }
+        else
+        {
+            Assert.Equal((1, 2, 0), (step.X, step.Y, step.ToModel().ColorRgb));
+            Assert.Equal("#invalid", step.ColorText);
+            Assert.Contains("could not read", macro.CoordinatePickStatus, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     [Fact]

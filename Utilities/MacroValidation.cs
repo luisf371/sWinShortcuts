@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Windows.Input;
 using sWinShortcuts.Models;
 
@@ -13,6 +14,18 @@ public static class MacroValidation
     public const int MaxDurationMs = 3_600_000;
     // A press's hold when none is set: long enough for games to register it.
     public const int DefaultPressHoldMs = 50;
+    internal const int DefaultColorWaitMs = 3_000;
+    internal const int MaxColorTolerance = byte.MaxValue;
+
+    internal static string FormatColor(int rgb) => FormattableString.Invariant($"#{rgb:X6}");
+
+    internal static bool TryParseColor(string text, out int rgb)
+    {
+        var digits = text.AsSpan().Trim();
+        if (digits.Length > 0 && digits[0] == '#') digits = digits[1..];
+        rgb = 0;
+        return digits.Length == 6 && int.TryParse(digits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out rgb);
+    }
 
     public static string? GetFormatError(MacroSettings settings)
     {
@@ -119,6 +132,15 @@ public static class MacroValidation
         if (step.Kind == MacroStepKind.MouseWheel && (step.WheelDelta is < short.MinValue or > short.MaxValue or 0))
         {
             return "Wheel delta must be a nonzero signed 16-bit value.";
+        }
+
+        if (step.IsColorWait)
+        {
+            if (step.ColorRgb is < 0 or > 0xFFFFFF) return "Enter a color as #RRGGBB.";
+            if (step.ColorTolerance is < 0 or > MaxColorTolerance)
+                return $"Tolerance must be a whole number from 0 to {MaxColorTolerance}.";
+            if (step.MaxWaitMs is < 1 or > MaxDurationMs)
+                return $"Max wait must be a whole number from 1 to {MaxDurationMs} milliseconds.";
         }
 
         if (step.Kind is MacroStepKind.SavePosition or MacroStepKind.MoveToSaved &&

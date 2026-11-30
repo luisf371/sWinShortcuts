@@ -64,6 +64,22 @@ public sealed class DisplayService : IDisplayService, IDisposable
         }
     }
 
+    internal static int? ReadScreenPixel(int x, int y)
+    {
+        var context = NativeMethods.GetDC(IntPtr.Zero);
+        if (context == IntPtr.Zero) return null;
+        try
+        {
+            var color = NativeMethods.GetPixel(context, x, y);
+            // Win32 returns COLORREF as 0x00BBGGRR. Macro colors use 0xRRGGBB.
+            return color == uint.MaxValue ? null : (int)(((color & 0xFF) << 16) | (color & 0xFF00) | (color >> 16));
+        }
+        finally
+        {
+            NativeMethods.ReleaseDC(IntPtr.Zero, context);
+        }
+    }
+
     public IReadOnlyList<DisplayInfo> GetDisplays()
     {
         lock (_lock)

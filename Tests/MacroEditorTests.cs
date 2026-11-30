@@ -1033,7 +1033,7 @@ public sealed class MacroEditorTests
 
         Assert.Equal(100, step.DurationMs);
         Assert.Equal("100", step.DurationText);
-        Assert.Equal(MacroStepKind.Wait, MacroViewModel.ActionOptions[^1].Key);
+        Assert.Contains(MacroViewModel.ActionOptions, option => option.Key == MacroStepKind.Wait);
     }
 
     [Fact]
