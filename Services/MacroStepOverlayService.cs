@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Threading;
 using System.Windows.Threading;
 using sWinShortcuts.Models;
 using sWinShortcuts.ViewModels;
@@ -17,8 +18,7 @@ public sealed class MacroStepOverlayService : IDisposable
 {
     private readonly ILoggerService _logger;
     private readonly IInputHookService _inputHookService;
-    // Captured in the ctor, which DI builds on the UI thread. Null (headless tests) disables the window.
-    private readonly Dispatcher? _dispatcher;
+    private volatile Dispatcher? _dispatcher;
     private readonly Action<Action> _enqueue;
     private readonly object _gate = new();
     private bool _disposed;
@@ -28,9 +28,10 @@ public sealed class MacroStepOverlayService : IDisposable
     private (long SessionId, MacroSessionMode Mode, int Row, int? RemainingMs) _applied;
     private MacroDefinition? _labeled;
     private string[] _labels = [];
+    private volatile string? _appliedText;
 
     /// <summary>Badge text from the last apply that passed the dedup; null hides it. Internal for tests.</summary>
-    internal string? AppliedText { get; private set; }
+    internal string? AppliedText => _appliedText;
 
     internal int AppliedCount { get; private set; }
 
@@ -44,14 +45,44 @@ public sealed class MacroStepOverlayService : IDisposable
     {
         _logger = logger;
         _inputHookService = inputHookService;
-        _dispatcher = System.Windows.Application.Current?.Dispatcher;
         _enqueue = enqueue ?? ProductionEnqueue;
         _inputHookService.MacroSessionChanged += OnMacroSessionChanged;
-        _dispatcher?.BeginInvoke(Prebuild, DispatcherPriority.ApplicationIdle);
+        if (enqueue is not null) return;
+
+        var thread = new Thread(RunBadgeDispatcher) { IsBackground = true, Name = "Macro step badge" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
     }
 
-    // This thread also runs the input hooks. The first show of the badge blocks it for about 55 ms and holds all
-    // input, which can fail a macro's first cursor move (50 ms arrival limit). Later shows take about 1.5 ms.
+    // The main dispatcher handles input hooks. Slow badge rendering must not hold up their callbacks.
+    private void RunBadgeDispatcher()
+    {
+        Dispatcher? dispatcher = null;
+        try
+        {
+            dispatcher = Dispatcher.CurrentDispatcher;
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _dispatcher = dispatcher;
+            }
+
+            dispatcher.ShutdownStarted += (_, _) => CloseBadge();
+            dispatcher.BeginInvoke(Prebuild, DispatcherPriority.ApplicationIdle);
+            ApplyLatest(); // Pick up any session published before this dispatcher was ready.
+            Dispatcher.Run();
+        }
+        catch (Exception ex)
+        {
+            _logger.Log($"[MacroSteps] Badge dispatcher failed: {ex}");
+        }
+        finally
+        {
+            if (dispatcher is { HasShutdownStarted: false }) dispatcher.InvokeShutdown();
+            _dispatcher = null;
+        }
+    }
+
     private void Prebuild()
     {
         lock (_gate)
@@ -59,7 +90,7 @@ public sealed class MacroStepOverlayService : IDisposable
             if (_disposed) return;
         }
 
-        if (_window is not null) return;
+        if (_window is not null || System.Windows.Application.Current is null) return;
         try
         {
             _window = CursorCountdownWindow.CreateLiveBadge(ApplyLatest);
@@ -120,7 +151,7 @@ public sealed class MacroStepOverlayService : IDisposable
                 if (text is not null && remaining is int remainingMs)
                     text += $" · {MacrosViewModel.FormatWaitRemaining(remainingMs)}";
             }
-            AppliedText = text;
+            _appliedText = text;
             AppliedCount++;
 
             if (System.Windows.Application.Current is null) return;
@@ -171,28 +202,29 @@ public sealed class MacroStepOverlayService : IDisposable
 
     public void Dispose()
     {
-        CursorCountdownWindow? window;
+        Dispatcher? dispatcher;
         lock (_gate)
         {
             if (_disposed) return;
-            // Fence first: new events and queued applies no-op, then detach the window.
+            // Queued updates check this flag before touching the window.
             _disposed = true;
             _inputHookService.MacroSessionChanged -= OnMacroSessionChanged;
-            window = _window;
-            _window = null;
+            dispatcher = _dispatcher;
         }
 
-        var dispatcher = _dispatcher;
-        // During shutdown WPF owns the final teardown of windows.
-        if (window is null || dispatcher is null || dispatcher.HasShutdownStarted) return;
+        if (dispatcher is { HasShutdownStarted: false }) dispatcher.BeginInvokeShutdown(DispatcherPriority.Send);
+    }
+
+    private void CloseBadge()
+    {
         try
         {
-            if (dispatcher.CheckAccess()) window.Close();
-            else dispatcher.BeginInvoke(window.Close, DispatcherPriority.Send);
+            _window?.Close();
         }
         catch (Exception ex)
         {
             _logger.Log($"[MacroSteps] Window close failed: {ex}");
         }
+        finally { _window = null; }
     }
 }

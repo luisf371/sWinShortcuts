@@ -414,7 +414,7 @@ internal sealed class RemapStateMachine : IInputCommandGuard
         {
             lock (_capsLock)
             {
-                return CompleteCapsRelease("Caps up");
+                return CompleteCapsRelease("Caps up", eventTime);
             }
         }
 
@@ -472,14 +472,14 @@ internal sealed class RemapStateMachine : IInputCommandGuard
                 {
                     if (_capsHeldOutputKey is { } repeatedOutput)
                     {
-                        _queue.Enqueue(new InputCommand(
+                        EnqueueCapsTransition(new InputCommand(
                             repeatedOutput,
                             IsDown: true,
                             Guard: this,
                             Generation: _capsHeldGeneration,
                             ForegroundGeneration: _capsHeldForegroundGeneration,
                             ExpectedProfile: _capsHeldProfile,
-                            Token: GUARD_CAPS, HoldOwner: InputHoldOwner.Caps));
+                            Token: GUARD_CAPS, HoldOwner: InputHoldOwner.Caps), "Caps repeat", eventTime);
                     }
                 }
             }
@@ -522,18 +522,14 @@ internal sealed class RemapStateMachine : IInputCommandGuard
                     _capsHeldGeneration = generation;
                     _capsHeldForegroundGeneration = foregroundGeneration;
                     _capsHeldProfile = foregroundGeneration == 0 ? null : _runtime.ActiveProfile;
-                    _queue.Enqueue(new InputCommand(
+                    EnqueueCapsTransition(new InputCommand(
                         outputKey.Value,
                         IsDown: true,
                         Guard: this,
                         Generation: generation,
                         ForegroundGeneration: foregroundGeneration,
                         ExpectedProfile: foregroundGeneration == 0 ? null : _runtime.ActiveProfile,
-                        Token: GUARD_CAPS, HoldOwner: InputHoldOwner.Caps));
-                    if (_logger.IsEnabled)
-                    {
-                        _logger.Log($"Caps Lock: Caps down → holding {outputKey.Value}");
-                    }
+                        Token: GUARD_CAPS, HoldOwner: InputHoldOwner.Caps), "Caps down", eventTime);
                     break;
                 case CapsLockMode.DoubleNormal:
                     var tapPairToken = Interlocked.Increment(ref _capsTapTokenSequence);
@@ -562,13 +558,13 @@ internal sealed class RemapStateMachine : IInputCommandGuard
     }
 
     // Caller holds _capsLock. Returns whether the physical UP should be suppressed.
-    private bool CompleteCapsRelease(string cause)
+    private bool CompleteCapsRelease(string cause, uint eventTime = 0)
     {
         if (_capsHeldOutputKey is null && _capsSecondTapKey is null && _capsDownSuppressed && _logger.IsEnabled)
         {
             _logger.Log($"Caps Lock: {cause} after {CapsHeldMs()} ms; nothing left to send");
         }
-        ReleaseCapsHeldOutput(cause);
+        ReleaseCapsHeldOutput(cause, eventTime);
         EnqueueCapsSecondTap(cause);
 
         var suppressUp = _capsDownSuppressed;
@@ -580,22 +576,37 @@ internal sealed class RemapStateMachine : IInputCommandGuard
     }
 
     // Caller holds _capsLock.
-    private void ReleaseCapsHeldOutput(string cause)
+    private void ReleaseCapsHeldOutput(string cause, uint eventTime = 0)
     {
         if (_capsHeldOutputKey is not { } heldOutput)
         {
             return;
         }
 
-        _queue.Enqueue(new InputCommand(heldOutput, IsDown: false, HoldOwner: InputHoldOwner.Caps));
-        if (_logger.IsEnabled)
-        {
-            _logger.Log($"Caps Lock: {cause} after {CapsHeldMs()} ms → {heldOutput} released");
-        }
+        EnqueueCapsTransition(new InputCommand(heldOutput, IsDown: false, HoldOwner: InputHoldOwner.Caps),
+            cause, eventTime);
         _capsHeldOutputKey = null;
         _capsHeldGeneration = 0;
         _capsHeldForegroundGeneration = 0;
         _capsHeldProfile = null;
+    }
+
+    private void EnqueueCapsTransition(in InputCommand command, string cause, uint eventTime)
+    {
+        if (!_logger.IsEnabled)
+        {
+            _queue.Enqueue(command);
+            return;
+        }
+
+        var hookLagMs = eventTime == 0 ? -1 : unchecked(Environment.TickCount - (int)eventTime);
+        var queuedAt = Stopwatch.GetTimestamp();
+        var queued = _queue.Enqueue(command with { CapsPressTick = _capsPressTick, CreatedTick = queuedAt });
+        var profile = _capsHeldProfile?.Name ?? _windowsProfile?.Name ?? "Windows";
+        var elapsedMs = (int)Stopwatch.GetElapsedTime(_capsPressTick, queuedAt).TotalMilliseconds;
+        _logger.Log($"[Caps Lock] Hook press={_capsPressTick} profile=\"{profile}\" key={command.Key} " +
+            $"edge={(command.IsDown ? "DOWN" : "UP")} source=\"{cause}\" eventMs={eventTime} " +
+            $"hookLagMs={hookLagMs} elapsedMs={elapsedMs} queued={queued}");
     }
 
     // Debug-log only; caller holds _capsLock.

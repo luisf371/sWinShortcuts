@@ -844,6 +844,36 @@ public sealed class AutoRunStateMachineTests
         }
     }
 
+    [Theory]
+    [InlineData(AutoRunSendMode.Foreground)]
+    [InlineData(AutoRunSendMode.Background)]
+    public void Trigger_WhileFreshPhysicalWHeld_KeepsAutoRunThroughWUp(AutoRunSendMode mode)
+    {
+        var (machine, _, _, profile) = CreateMachine(mode);
+        var w = KeyInterop.VirtualKeyFromKey(Key.W);
+        var r = KeyInterop.VirtualKeyFromKey(Key.R);
+
+        try
+        {
+            Assert.True(Activate(machine, profile));
+            machine.Handle(r, isKeyDown: false, isKeyUp: true, machine.ObservePhysicalEvent(r, isKeyDown: false, isKeyUp: true));
+
+            // A fresh W takes control; the trigger while W is still down re-arms instead of stopping.
+            machine.Handle(w, isKeyDown: true, isKeyUp: false, machine.ObservePhysicalEvent(w, isKeyDown: true, isKeyUp: false));
+            Assert.True(Activate(machine, profile));
+            Assert.True(machine.IsActive);
+
+            // The W UP is swallowed as a handoff and Auto-Run keeps running.
+            Assert.True(machine.Handle(w, isKeyDown: false, isKeyUp: true, machine.ObservePhysicalEvent(w, isKeyDown: false, isKeyUp: true)));
+            Assert.True(machine.IsActive);
+        }
+        finally
+        {
+            machine.Release(includeBackground: true);
+            machine.JoinBackgroundInputThread();
+        }
+    }
+
     [Fact]
     public void Activation_CtrlAltTrigger_StartsOnlyWhileBothModifiersAreDown()
     {

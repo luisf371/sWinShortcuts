@@ -41,6 +41,21 @@ public sealed class MacroStepOverlayServiceTests
     }
 
     [Fact]
+    public Task Playback_ProductionBadge_UpdatesWhileTheCallingDispatcherIsBusy() =>
+        MacroRecordingLifetimeTests.RunOnStaAsync(() =>
+        {
+            var input = new FakeInputHookService();
+            using var service = new MacroStepOverlayService(new NullLoggerService(), input);
+
+            Raise(input, Session(1, MacroSessionMode.Playing, 1, Shown));
+            Assert.True(SpinWait.SpinUntil(() => service.AppliedText == "1/5 · Key down A", TimeSpan.FromSeconds(3)));
+
+            Raise(input, Session(1, MacroSessionMode.Idle, 0, Shown));
+            Assert.True(SpinWait.SpinUntil(() => service.AppliedText is null, TimeSpan.FromSeconds(3)));
+            return Task.CompletedTask;
+        });
+
+    [Fact]
     public void Session_ShowsStepsOnlyForOptedInPlayback_AndHidesAtTheEnd()
     {
         var input = new FakeInputHookService();

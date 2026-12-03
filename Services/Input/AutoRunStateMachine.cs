@@ -282,7 +282,7 @@ internal sealed class AutoRunStateMachine : IInputCommandGuard
                 return false;
             }
 
-            Release(includeBackground: true);
+            if (!CancelStopOnPhysicalWUp()) Release(includeBackground: true);
             _consumedTriggerVk = vkCode;
             return true;
         }
@@ -511,6 +511,19 @@ internal sealed class AutoRunStateMachine : IInputCommandGuard
         (modifier & flag) == 0 || IsDown((right & flag) != 0 ? rightVk : leftVk);
 
     private bool IsDown(int virtualKey) => (_transport.GetAsyncKeyState(virtualKey) & 0x8000) != 0;
+
+    // The trigger during a W takeover re-arms Auto-Run, so the held W hands back on its UP like at activation.
+    private bool CancelStopOnPhysicalWUp()
+    {
+        lock (_autoRunLock)
+        {
+            if (!_active || !_stopOnPhysicalWUp) return false;
+            _stopOnPhysicalWUp = false;
+            _physicalWHandoff = true;
+        }
+        if (_logger.IsEnabled) _logger.Log("AutoRun kept on: trigger pressed while physical W held");
+        return true;
+    }
 
     private void CompleteStopOnPhysicalWUp()
     {

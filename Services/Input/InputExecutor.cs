@@ -110,7 +110,8 @@ internal readonly record struct InputCommand(
     int WheelDelta = 0,
     bool HorizontalWheel = false,
     bool RequireAllReleased = false,
-    MacroHeldButtonPolicy HeldButtons = MacroHeldButtonPolicy.Stop);
+    MacroHeldButtonPolicy HeldButtons = MacroHeldButtonPolicy.Stop,
+    long CapsPressTick = 0);
 
 /// <summary>
 /// Single-consumer FIFO for synthetic key input. Producers may hold a feature lock while enqueueing;
@@ -717,6 +718,7 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
 
     private bool ExecuteTransition(BlockingCollection<InputCommand> queue, in InputCommand command)
     {
+        var workerTick = command.CapsPressTick != 0 ? Stopwatch.GetTimestamp() : 0;
         if (!command.IsDown && command.RequireAcknowledgement && command.Acknowledgement?.DownSent != true)
         {
             command.Completion?.TrySetResult(false);
@@ -734,6 +736,7 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
              (_runtime.RecordingPaused && command.HoldOwner != InputHoldOwner.Macro) ||
              (command.HoldOwner == InputHoldOwner.Macro && !CanStartMacroOutput(queue, in command))))
         {
+            LogCapsTransition(in command, workerTick, attempted: false, sent: false);
             command.Completion?.TrySetResult(false);
             return false;
         }
@@ -745,15 +748,31 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
             var attempt = command;
             canSend = () => CanStartMacroOutput(queue, attempt);
         }
+        var attempted = false;
         var sent = command.HoldOwner == InputHoldOwner.Macro && command.Token != _macroReservationToken
             ? !command.IsDown
-            : SendTransition(command.Key, command.IsDown, command.HoldOwner, canSend);
+            : SendTransition(command.Key, command.IsDown, command.HoldOwner, out attempted, canSend);
+        LogCapsTransition(in command, workerTick, attempted, sent);
         if (command.IsDown && sent)
         {
             command.Acknowledgement?.MarkDownSent();
         }
         command.Completion?.TrySetResult(sent);
         return sent;
+    }
+
+    private void LogCapsTransition(in InputCommand command, long workerTick, bool attempted, bool sent)
+    {
+        if (workerTick == 0 || !_logger.IsEnabled)
+        {
+            return;
+        }
+
+        var elapsedMs = (int)Stopwatch.GetElapsedTime(command.CapsPressTick).TotalMilliseconds;
+        var queueMs = (int)Stopwatch.GetElapsedTime(command.CreatedTick, workerTick).TotalMilliseconds;
+        var outcome = attempted ? (sent ? "accepted" : "rejected") : (sent ? "no-send-needed" : "skipped");
+        _logger.Log($"[Caps Lock] Worker press={command.CapsPressTick} key={command.Key} " +
+            $"edge={(command.IsDown ? "DOWN" : "UP")} queueMs={queueMs} elapsedMs={elapsedMs} outcome={outcome}");
     }
 
     private bool GuardAllows(in InputCommand command) =>
@@ -832,7 +851,7 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
                 var key = _pendingReleases[virtualKey] != Key.None
                     ? _pendingReleases[virtualKey]
                     : KeyInteropUtilities.FromVirtualKey(virtualKey) ?? Key.None;
-                SendTransition(key, false, InputHoldOwner.Macro);
+                SendTransition(key, false, InputHoldOwner.Macro, out _);
             }
             catch (Exception ex)
             {
@@ -1010,11 +1029,12 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
              (_macroReservationToken != 0 && IsModifier(virtualKey)));
     }
 
-    private bool SendTransition(Key key, bool isDown, InputHoldOwner owner, Func<bool>? canSend = null)
+    private bool SendTransition(Key key, bool isDown, InputHoldOwner owner, out bool attempted, Func<bool>? canSend = null)
     {
+        attempted = false;
         var virtualKey = KeyInteropUtilities.ToVirtualKey(key);
         if (virtualKey <= 0 || virtualKey >= _holdOwners.Length)
-            return owner != InputHoldOwner.Macro && SendKey(key, isDown, owner);
+            return owner != InputHoldOwner.Macro && SendKey(key, isDown, out attempted, owner);
 
         var owners = _holdOwners[virtualKey];
         if (isDown)
@@ -1030,7 +1050,7 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
                 _holdOwners[virtualKey] = owners | owner;
                 return true;
             }
-            var sent = SendKey(key, true, owner, canSend);
+            var sent = SendKey(key, true, out attempted, owner, canSend);
             if (sent) _holdOwners[virtualKey] = owners | owner;
             return sent;
         }
@@ -1049,7 +1069,7 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
                 ForgetMacroKey(virtualKey);
                 return true;
             }
-            return SendKey(key, false, owner);
+            return SendKey(key, false, out attempted, owner);
         }
         // A rejected producer's physical source pair can outlive the macro reservation.
         // Shared Combined sources already collapse to one DOWN/final UP per target.
@@ -1059,7 +1079,7 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
             (owners & owner) == 0 &&
             (_pendingReleases[virtualKey] == Key.None || _pendingReleaseOwners[virtualKey] != owner)) return true;
         _holdOwners[virtualKey] = owners & ~owner;
-        return _holdOwners[virtualKey] != InputHoldOwner.None || SendKey(key, false, owner);
+        return _holdOwners[virtualKey] != InputHoldOwner.None || SendKey(key, false, out attempted, owner);
     }
 
     private bool RejectForeignMacroDown(Key key, InputHoldOwner owner)

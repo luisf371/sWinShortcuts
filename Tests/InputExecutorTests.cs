@@ -265,6 +265,57 @@ public sealed class InputExecutorTests
         }
     }
 
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    public async Task CapsNormalRemap_DebugLog_CorrelatesHookEventsWithSendResults(
+        bool useWindowsProfile, bool enableLogging, bool failFirstDown)
+    {
+        var profile = new Profile { Name = useWindowsProfile ? "Windows" : "Game", Executable = "game.exe" };
+        profile.CapsLock.IsEnabled = true;
+        profile.CapsLock.IsRemapEnabled = true;
+        profile.CapsLock.RemapTarget = Key.M;
+        var runtime = useWindowsProfile ? RunningRuntime() : RunningRuntime(profile);
+        var logger = new NullLoggerService { IsEnabled = enableLogging };
+        var sender = new RecordingInputSender(failFirstDown: failFirstDown);
+        using var executor = new InputExecutor(runtime, sender, logger);
+        using var random = new ThreadLocal<Random>(() => new Random(1));
+        var remaps = new RemapStateMachine(runtime, executor, random, logger);
+        if (useWindowsProfile) remaps.SetWindowsProfile(profile);
+        executor.Start();
+
+        Assert.True(HandleCaps(remaps, isDown: true, eventTime: 1000));
+        Assert.True(HandleCaps(remaps, isDown: true, eventTime: 1200));
+        Assert.True(HandleCaps(remaps, isDown: false, eventTime: 1250));
+        Assert.True(await EnqueueFence(executor));
+
+        Assert.Equal(new[] { (Key.M, true), (Key.M, true), (Key.M, false) },
+            sender.Transitions.Select(item => (item.Key, item.IsDown)).ToArray());
+        var messages = Snapshot(logger);
+        if (!enableLogging)
+        {
+            Assert.Empty(messages);
+            return;
+        }
+
+        var queued = messages.Where(message => message.StartsWith("[Caps Lock] Hook")).ToArray();
+        Assert.Equal(3, queued.Length);
+        var press = Regex.Match(queued[0], @"\bpress=\d+").Value;
+        Assert.NotEmpty(press);
+        Assert.All(queued, message => Assert.Contains($"{press} profile=\"{profile.Name}\" key=M", message));
+        Assert.Contains("edge=DOWN source=\"Caps down\" eventMs=1000", queued[0]);
+        Assert.Contains("edge=DOWN source=\"Caps repeat\" eventMs=1200", queued[1]);
+        Assert.Contains("edge=UP source=\"Caps up\" eventMs=1250", queued[2]);
+        Assert.All(queued, message => Assert.EndsWith("queued=True", message));
+        var sends = messages.Where(message => message.StartsWith($"[Caps Lock] Worker {press} key=M ")).ToArray();
+        Assert.Equal(2, sends.Count(message => message.Contains("edge=DOWN")));
+        Assert.Single(sends, message => message.Contains("edge=UP"));
+        Assert.All(sends, message => Assert.Matches(@"queueMs=\d+ elapsedMs=\d+ outcome=(accepted|rejected)$", message));
+        Assert.Equal(failFirstDown ? 1 : 0, sends.Count(message => message.EndsWith("outcome=rejected")));
+    }
+
     [Fact]
     public async Task CapsDoubleNormal_PressTapDroppedWhileTargetHeld_LogsDropAndSkippedRelease()
     {

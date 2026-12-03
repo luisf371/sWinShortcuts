@@ -4,6 +4,14 @@ All notable changes, new features, improvements, and bug fixes for **sWinShortcu
 
 ---
 
+## Unreleased
+
+### Fixed
+- **Auto-Run**: pressing the Auto-Run shortcut while you hold W to take control now keeps Auto-Run on, and it resumes when you let go of W.
+- **Macro playback badge**: fixed cursor stutter and delayed key presses when **Show steps being played** is on.
+
+---
+
 ## November 29, 2026 (Build 163)
 
 ### Added
