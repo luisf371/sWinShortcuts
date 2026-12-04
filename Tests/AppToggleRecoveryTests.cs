@@ -12,23 +12,29 @@ namespace Tests;
 public sealed class AppToggleRecoveryTests
 {
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public void RecoverColorToggle_MissedRelease_UsesPhysicalState(bool held, bool sessionResume)
+    [InlineData(false, false, ModifierKeys.None)]
+    [InlineData(true, false, ModifierKeys.None)]
+    [InlineData(false, true, ModifierKeys.None)]
+    [InlineData(true, true, ModifierKeys.None)]
+    // The stored hotkey packs its modifiers beside the key, so the held-key check must read the key alone.
+    [InlineData(true, false, ModifierKeys.Control)]
+    [InlineData(true, true, ModifierKeys.Control)]
+    public void RecoverColorToggle_MissedRelease_UsesPhysicalState(bool held, bool sessionResume, ModifierKeys modifiers)
     {
         var physicalDown = false;
         var toggleVk = KeyInterop.VirtualKeyFromKey(Key.F8);
+        // LCtrl stays held throughout, so the reseeded modifier state keeps matching a Ctrl hotkey.
+        var ctrlVk = modifiers == ModifierKeys.None ? -1 : KeyInterop.VirtualKeyFromKey(Key.LeftCtrl);
         using var service = new InputHookService(new NullLoggerService(), new RecordingInputSender(),
-            Stopwatch.GetTimestamp, vk => vk == toggleVk && physicalDown,
+            Stopwatch.GetTimestamp, vk => (vk == toggleVk && physicalDown) || vk == ctrlVk,
             FakeAutoRunTransport.MatchingForeground());
         service.StartInputExecutorForTesting();
         try
         {
             var requests = 0;
             service.ColorVariantToggleRequested += (_, _) => requests++;
-            service.SetColorToggleKey(Key.F8);
+            service.SetColorToggleKey(KeyChord.FromKey(Key.F8, modifiers));
+            if (ctrlVk > 0) service.DispatchDecodedKeyboardEvent(ctrlVk, true, false);
             Assert.False(Dispatch(service, true));
             Assert.Equal(1, requests);
 
@@ -68,7 +74,7 @@ public sealed class AppToggleRecoveryTests
             profile.RapidFire.IsEnabled = true;
             service.ConfigureActiveProfileForTesting(profile, 1, altPressed: false);
             service.AdvancedModeEnabled = true;
-            service.SetRapidFireToggleKey(Key.F8);
+            service.SetRapidFireToggleKey(KeyChord.FromKey(Key.F8));
             Assert.False(Dispatch(service, true));
             Assert.Equal(RapidFireArmStatus.Ready, service.GetRapidFireArmStatus());
 

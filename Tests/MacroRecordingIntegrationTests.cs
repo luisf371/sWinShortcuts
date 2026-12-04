@@ -25,7 +25,7 @@ public sealed class MacroRecordingIntegrationTests
         profile.RapidFire.IntervalMilliseconds = 250;
         profile.RapidFire.JitterMilliseconds = 0;
         service.ReconcileProfileSettings(profile, ProfileChangeKind.RapidFire);
-        service.SetRapidFireToggleKey(Key.F8);
+        service.SetRapidFireToggleKey(KeyChord.FromKey(Key.F8));
         Assert.False(service.DispatchDecodedMouseEvent(NativeMethods.WM_LBUTTONDOWN, 0));
         Task<MacroRecordingResult>? take = null;
         if (record)
@@ -250,17 +250,17 @@ public sealed class MacroRecordingIntegrationTests
         switch (toggle)
         {
             case "Color":
-                service.SetColorToggleKey(Key.F8);
+                service.SetColorToggleKey(KeyChord.FromKey(Key.F8));
                 service.ColorVariantToggleRequested += (_, _) => requests++;
                 break;
             case "Crosshair":
-                service.SetCrosshairOffsetToggleKey(Key.F8);
+                service.SetCrosshairOffsetToggleKey(KeyChord.FromKey(Key.F8));
                 service.CrosshairOffsetToggleRequested += (_, _) => requests++;
                 break;
             case "RapidFire":
                 profile.RapidFire.IsEnabled = true;
                 service.ReconcileProfileSettings(profile, ProfileChangeKind.RapidFire);
-                service.SetRapidFireToggleKey(Key.F8);
+                service.SetRapidFireToggleKey(KeyChord.FromKey(Key.F8));
                 service.RapidFireArmChanged += (_, _) => requests++;
                 break;
         }

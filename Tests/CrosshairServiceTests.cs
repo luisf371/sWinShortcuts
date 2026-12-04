@@ -70,7 +70,7 @@ public sealed class CrosshairServiceTests
             service.ApplyProfile(original, (IntPtr)100, 1);
             Drain(pending);
 
-            hook.SetCrosshairOffsetToggleKey(System.Windows.Input.Key.F8);
+            hook.SetCrosshairOffsetToggleKey(KeyChord.FromKey(System.Windows.Input.Key.F8));
             hook.DispatchDecodedKeyboardEvent(0x77, true, false);
             Drain(pending);
 

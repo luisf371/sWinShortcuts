@@ -28,7 +28,7 @@ public sealed class SettingsViewModelTests
         {
             if (hydrate)
             {
-                hook.SetCrosshairOffsetToggleKey(Key.F9);
+                hook.SetCrosshairOffsetToggleKey(KeyChord.FromKey(Key.F9));
                 var ini = new IniDocument();
                 ini.SetValue("App", AppSettings.CrosshairOffsetToggleKeyName, key.ToString());
                 Assert.True(vm.TryLoadIniState(ini, out var error));
@@ -36,12 +36,12 @@ public sealed class SettingsViewModelTests
             }
             else
             {
-                vm.CrosshairOffsetToggleKey = Key.F9;
-                vm.CrosshairOffsetToggleKey = key;
+                vm.CrosshairOffsetToggleKey = KeyChord.FromKey(Key.F9);
+                vm.CrosshairOffsetToggleKey = KeyChord.FromKey(key);
             }
 
-            Assert.Equal(expected, vm.CrosshairOffsetToggleKey);
-            Assert.Equal(expected == Key.None ? (Key?)null : expected, hook.LastCrosshairOffsetToggleKey);
+            Assert.Equal(KeyChord.FromKey(expected), vm.CrosshairOffsetToggleKey);
+            Assert.Equal(KeyChord.FromKey(expected), hook.LastCrosshairOffsetToggleKey);
         }
     }
 
@@ -50,12 +50,15 @@ public sealed class SettingsViewModelTests
     {
         var vm = new SettingsViewModel(new NullLoggerService(), new FakeInputHookService())
         {
-            CrosshairOffsetToggleKey = Key.F13
+            CrosshairOffsetToggleKey = KeyChord.FromKey(Key.F13, ModifierKeys.Control | ModifierKeys.Alt, ModifierKeys.Alt)
         };
         var snapshot = (IniDocument)typeof(sWinShortcuts.Views.SettingsWindow)
             .GetMethod("CaptureIniState", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [vm])!;
 
         Assert.Equal("F13", snapshot.GetValue("App", AppSettings.CrosshairOffsetToggleKeyName));
+        Assert.Equal("Alt+Control", snapshot.GetValue("App", "CrosshairOffsetToggleModifiers"));
+        Assert.Equal("Alt", snapshot.GetValue("App", "CrosshairOffsetToggleRightModifiers"));
+        Assert.Equal("None", snapshot.GetValue("App", "ColorToggleModifiers"));
     }
 
     [Fact]
@@ -64,11 +67,11 @@ public sealed class SettingsViewModelTests
         var inputHook = new FakeInputHookService();
         var viewModel = new SettingsViewModel(new NullLoggerService(), inputHook);
 
-        viewModel.ColorToggleKey = Key.F8;
-        Assert.Equal(Key.F8, inputHook.LastColorToggleKey);
+        viewModel.ColorToggleKey = KeyChord.FromKey(Key.F8);
+        Assert.Equal(KeyChord.FromKey(Key.F8), inputHook.LastColorToggleKey);
 
-        viewModel.ColorToggleKey = Key.None;
-        Assert.Null(inputHook.LastColorToggleKey);
+        viewModel.ColorToggleKey = KeyChord.None;
+        Assert.Equal(KeyChord.None, inputHook.LastColorToggleKey);
     }
 
     [Fact]
@@ -77,20 +80,27 @@ public sealed class SettingsViewModelTests
         var inputHook = new FakeInputHookService();
         var viewModel = new SettingsViewModel(new NullLoggerService(), inputHook);
 
-        viewModel.RapidFireToggleKey = Key.F8;
-        Assert.Equal(Key.F8, inputHook.LastRapidFireToggleKey);
+        viewModel.RapidFireToggleKey = KeyChord.FromKey(Key.F8);
+        Assert.Equal(KeyChord.FromKey(Key.F8), inputHook.LastRapidFireToggleKey);
 
-        viewModel.RapidFireToggleKey = Key.None;
-        Assert.Null(inputHook.LastRapidFireToggleKey);
+        viewModel.RapidFireToggleKey = KeyChord.None;
+        Assert.Equal(KeyChord.None, inputHook.LastRapidFireToggleKey);
     }
 
-    // The capture field's rule accepts exactly the keys both runtimes honor, and rejects every modifier.
+    // The capture field's rule accepts exactly the keys both runtimes honor, with or without modifier prefixes, and
+    // rejects a modifier as the key itself.
     [Fact]
     public void ToggleKeyValidator_AcceptsOnlyKeysAcceptedByBothRuntimes()
     {
         using var hook = new InputHookService(new NullLoggerService(), new RecordingInputSender());
         Assert.Null(SettingsViewModel.ToggleKeyValidator(KeyChord.None));
         Assert.Null(SettingsViewModel.ToggleKeyValidator(KeyChord.FromKey(Key.F8)));
+        Assert.Null(SettingsViewModel.ToggleKeyValidator(
+            KeyChord.FromKey(Key.F8, ModifierKeys.Control | ModifierKeys.Shift | ModifierKeys.Alt | ModifierKeys.Windows, ModifierKeys.Shift)));
+        Assert.Equal(KeyBindingRules.AppToggleModifierMessage,
+            SettingsViewModel.ToggleKeyValidator(KeyChord.FromKey(Key.LeftShift, ModifierKeys.Control)));
+        Assert.NotNull(SettingsViewModel.ToggleKeyValidator(
+            KeyChord.FromTrigger(InputTrigger.FromMouseButton(sWinShortcuts.Models.MouseButton.Middle), ModifierKeys.Control)));
         foreach (var modifier in new[]
         {
             Key.LeftShift, Key.RightShift, Key.LeftCtrl, Key.RightCtrl, Key.LeftAlt, Key.RightAlt, Key.LWin, Key.RWin
@@ -104,8 +114,8 @@ public sealed class SettingsViewModelTests
         }
         foreach (var key in KeyCatalog.AssignableKeys.Where(key => SettingsViewModel.ToggleKeyValidator(KeyChord.FromKey(key)) is null))
         {
-            hook.SetColorToggleKey(key);
-            hook.SetRapidFireToggleKey(key);
+            hook.SetColorToggleKey(KeyChord.FromKey(key));
+            hook.SetRapidFireToggleKey(KeyChord.FromKey(key));
             AssertRuntimeToggleKeys(hook, key);
         }
     }
@@ -127,8 +137,8 @@ public sealed class SettingsViewModelTests
             (Key.F8, Key.F8), (Key.F13, Key.F13), (Key.ImeProcessed, Key.ImeProcessed)
         })
         {
-            hook.SetColorToggleKey(Key.F9);
-            hook.SetRapidFireToggleKey(Key.F9);
+            hook.SetColorToggleKey(KeyChord.FromKey(Key.F9));
+            hook.SetRapidFireToggleKey(KeyChord.FromKey(Key.F9));
             var vm = new SettingsViewModel(new NullLoggerService(), hook);
             if (hydrate)
             {
@@ -140,14 +150,14 @@ public sealed class SettingsViewModelTests
             }
             else
             {
-                vm.ColorToggleKey = Key.F9;
-                vm.RapidFireToggleKey = Key.F9;
-                vm.ColorToggleKey = key;
-                vm.RapidFireToggleKey = key;
+                vm.ColorToggleKey = KeyChord.FromKey(Key.F9);
+                vm.RapidFireToggleKey = KeyChord.FromKey(Key.F9);
+                vm.ColorToggleKey = KeyChord.FromKey(key);
+                vm.RapidFireToggleKey = KeyChord.FromKey(key);
             }
 
-            Assert.Equal(expected, vm.ColorToggleKey);
-            Assert.Equal(expected, vm.RapidFireToggleKey);
+            Assert.Equal(KeyChord.FromKey(expected), vm.ColorToggleKey);
+            Assert.Equal(KeyChord.FromKey(expected), vm.RapidFireToggleKey);
             AssertRuntimeToggleKeys(hook, expected);
         }
     }
@@ -174,20 +184,20 @@ public sealed class SettingsViewModelTests
         }
         else
         {
-            vm.ColorToggleKey = Key.F13;
-            vm.RapidFireToggleKey = Key.ImeProcessed;
+            vm.ColorToggleKey = KeyChord.FromKey(Key.F13);
+            vm.RapidFireToggleKey = KeyChord.FromKey(Key.ImeProcessed);
         }
 
-        Assert.Equal(Key.F13, vm.ColorToggleKey);
-        Assert.Equal(Key.ImeProcessed, vm.RapidFireToggleKey);
+        Assert.Equal(KeyChord.FromKey(Key.F13), vm.ColorToggleKey);
+        Assert.Equal(KeyChord.FromKey(Key.ImeProcessed), vm.RapidFireToggleKey);
         Assert.Equal(1, notifications.Count(name => name == nameof(vm.ColorToggleKey)));
         Assert.Equal(1, notifications.Count(name => name == nameof(vm.RapidFireToggleKey)));
 
         notifications.Clear();
-        vm.ColorToggleKey = Key.LeftCtrl;
-        vm.RapidFireToggleKey = Key.System;
-        Assert.Equal(Key.None, vm.ColorToggleKey);
-        Assert.Equal(Key.None, vm.RapidFireToggleKey);
+        vm.ColorToggleKey = KeyChord.FromKey(Key.LeftCtrl);
+        vm.RapidFireToggleKey = KeyChord.FromKey(Key.System);
+        Assert.Equal(KeyChord.None, vm.ColorToggleKey);
+        Assert.Equal(KeyChord.None, vm.RapidFireToggleKey);
         Assert.Equal(new[] { nameof(vm.ColorToggleKey), nameof(vm.RapidFireToggleKey) },
             notifications.Where(name => name is nameof(vm.ColorToggleKey) or nameof(vm.RapidFireToggleKey)));
     }
@@ -197,7 +207,7 @@ public sealed class SettingsViewModelTests
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var rapidFire = typeof(InputHookService).GetField("_rapidFire", flags)!.GetValue(hook)!;
         Assert.Equal(KeyInterop.VirtualKeyFromKey(expected),
-            typeof(InputHookService).GetField("_colorToggleVk", flags)!.GetValue(hook));
+            typeof(InputHookService).GetField("_colorToggleCode", flags)!.GetValue(hook));
         Assert.Equal(KeyInterop.VirtualKeyFromKey(expected),
             rapidFire.GetType().GetField("_toggleVk", flags)!.GetValue(rapidFire));
     }
@@ -371,8 +381,8 @@ public sealed class SettingsViewModelTests
             var hook = new FakeInputHookService { HookWatchdogEnabled = false };
             var vm = new SettingsViewModel(logger, hook)
             {
-                ColorToggleKey = Key.F8,
-                RapidFireToggleKey = Key.F9,
+                ColorToggleKey = KeyChord.FromKey(Key.F8),
+                RapidFireToggleKey = KeyChord.FromKey(Key.F9),
                 IsStartupLoaded = true
             };
             using var held = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
@@ -381,8 +391,8 @@ public sealed class SettingsViewModelTests
             Assert.False(string.IsNullOrWhiteSpace(error));
             Assert.True(logger.IsEnabled);
             Assert.False(hook.HookWatchdogEnabled);
-            Assert.Equal(Key.F8, hook.LastColorToggleKey);
-            Assert.Equal(Key.F9, hook.LastRapidFireToggleKey);
+            Assert.Equal(KeyChord.FromKey(Key.F8), hook.LastColorToggleKey);
+            Assert.Equal(KeyChord.FromKey(Key.F9), hook.LastRapidFireToggleKey);
             Assert.False(vm.IsIniLoaded);
             Assert.False(vm.CanSave);
         }
@@ -402,8 +412,8 @@ public sealed class SettingsViewModelTests
             var hook = new FakeInputHookService { HookWatchdogEnabled = false };
             var vm = new SettingsViewModel(logger, hook)
             {
-                ColorToggleKey = Key.F8,
-                RapidFireToggleKey = Key.F9,
+                ColorToggleKey = KeyChord.FromKey(Key.F8),
+                RapidFireToggleKey = KeyChord.FromKey(Key.F9),
                 IsStartupLoaded = true
             };
 
@@ -413,8 +423,8 @@ public sealed class SettingsViewModelTests
             Assert.False(vm.CanSave);
             Assert.True(logger.IsEnabled);
             Assert.False(hook.HookWatchdogEnabled);
-            Assert.Equal(Key.F8, hook.LastColorToggleKey);
-            Assert.Equal(Key.F9, hook.LastRapidFireToggleKey);
+            Assert.Equal(KeyChord.FromKey(Key.F8), hook.LastColorToggleKey);
+            Assert.Equal(KeyChord.FromKey(Key.F9), hook.LastRapidFireToggleKey);
         }
         finally
         {
@@ -426,8 +436,8 @@ public sealed class SettingsViewModelTests
     public void TryLoadIniState_DefaultValues_ReplaceDifferentLiveSettings()
     {
         var hook = new FakeInputHookService { HookWatchdogEnabled = true, AdvancedModeEnabled = true };
-        hook.SetColorToggleKey(Key.F8);
-        hook.SetRapidFireToggleKey(Key.F9);
+        hook.SetColorToggleKey(KeyChord.FromKey(Key.F8));
+        hook.SetRapidFireToggleKey(KeyChord.FromKey(Key.F9));
         var vm = new SettingsViewModel(new NullLoggerService(), hook);
         var ini = new sWinShortcuts.Utilities.IniDocument();
         ini.SetValue("App", "HookWatchdog", "false");
@@ -442,10 +452,10 @@ public sealed class SettingsViewModelTests
         Assert.False(vm.HookWatchdogEnabled);
         Assert.False(hook.AdvancedModeEnabled);
         Assert.False(vm.AdvancedModeEnabled);
-        Assert.Null(hook.LastColorToggleKey);
-        Assert.Equal(Key.None, vm.ColorToggleKey);
-        Assert.Null(hook.LastRapidFireToggleKey);
-        Assert.Equal(Key.None, vm.RapidFireToggleKey);
+        Assert.Equal(KeyChord.None, hook.LastColorToggleKey);
+        Assert.Equal(KeyChord.None, vm.ColorToggleKey);
+        Assert.Equal(KeyChord.None, hook.LastRapidFireToggleKey);
+        Assert.Equal(KeyChord.None, vm.RapidFireToggleKey);
     }
 
     [Fact]
@@ -462,6 +472,8 @@ public sealed class SettingsViewModelTests
                 StartMinimized=true
                 CheckForUpdates=true
                 ColorToggleKey=F6
+                ColorToggleModifiers=Control+Shift
+                ColorToggleRightModifiers=Shift
                 RapidFireToggleKey=F7
                 """);
             var logger = new NullLoggerService();
@@ -481,8 +493,10 @@ public sealed class SettingsViewModelTests
             Assert.True(hook.AdvancedModeEnabled);
             Assert.True(vm.StartMinimized);
             Assert.True(vm.CheckForUpdates);
-            Assert.Equal(Key.F6, hook.LastColorToggleKey);
-            Assert.Equal(Key.F7, hook.LastRapidFireToggleKey);
+            var colorChord = KeyChord.FromKey(Key.F6, ModifierKeys.Control | ModifierKeys.Shift, ModifierKeys.Shift);
+            Assert.Equal(colorChord, vm.ColorToggleKey);
+            Assert.Equal(colorChord, hook.LastColorToggleKey);
+            Assert.Equal(KeyChord.FromKey(Key.F7), hook.LastRapidFireToggleKey);
             Assert.Empty(logger.Messages);
         }
         finally
@@ -501,8 +515,8 @@ public sealed class SettingsViewModelTests
         var hook = new FakeInputHookService { AdvancedModeEnabled = advancedMode, HookWatchdogEnabled = false };
         var vm = new SettingsViewModel(logger, hook)
         {
-            ColorToggleKey = Key.F8,
-            RapidFireToggleKey = Key.F9,
+            ColorToggleKey = KeyChord.FromKey(Key.F8),
+            RapidFireToggleKey = KeyChord.FromKey(Key.F9),
             StartMinimized = true,
             CheckForUpdates = true
         };
@@ -518,10 +532,10 @@ public sealed class SettingsViewModelTests
         Assert.Equal(advancedMode, vm.AdvancedModeEnabled);
         Assert.False(vm.StartMinimized);
         Assert.False(vm.CheckForUpdates);
-        Assert.Equal(Key.None, vm.ColorToggleKey);
-        Assert.Equal(Key.None, vm.RapidFireToggleKey);
-        Assert.Null(hook.LastColorToggleKey);
-        Assert.Null(hook.LastRapidFireToggleKey);
+        Assert.Equal(KeyChord.None, vm.ColorToggleKey);
+        Assert.Equal(KeyChord.None, vm.RapidFireToggleKey);
+        Assert.Equal(KeyChord.None, hook.LastColorToggleKey);
+        Assert.Equal(KeyChord.None, hook.LastRapidFireToggleKey);
         Assert.False(File.Exists(path));
     }
 
@@ -547,8 +561,8 @@ public sealed class SettingsViewModelTests
             Assert.Null(error);
             Assert.True(vm.IsIniLoaded);
             Assert.True(vm.CanSave);
-            Assert.Equal(Key.F6, hook.LastColorToggleKey);
-            Assert.Equal(Key.F7, hook.LastRapidFireToggleKey);
+            Assert.Equal(KeyChord.FromKey(Key.F6), hook.LastColorToggleKey);
+            Assert.Equal(KeyChord.FromKey(Key.F7), hook.LastRapidFireToggleKey);
             Assert.Contains(nameof(SettingsViewModel.IsIniLoaded), changed);
             Assert.Contains(nameof(SettingsViewModel.CanSave), changed);
 
@@ -556,8 +570,8 @@ public sealed class SettingsViewModelTests
             using var lockedAgain = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
             Assert.False(vm.TryLoadIniState(path, out _));
             Assert.False(vm.CanSave);
-            Assert.Equal(Key.F6, hook.LastColorToggleKey);
-            Assert.Equal(Key.F7, hook.LastRapidFireToggleKey);
+            Assert.Equal(KeyChord.FromKey(Key.F6), hook.LastColorToggleKey);
+            Assert.Equal(KeyChord.FromKey(Key.F7), hook.LastRapidFireToggleKey);
             Assert.Contains(nameof(SettingsViewModel.IsIniLoaded), changed);
             Assert.Contains(nameof(SettingsViewModel.CanSave), changed);
         }

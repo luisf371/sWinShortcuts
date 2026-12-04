@@ -403,7 +403,11 @@ profile to protect the original file; correct the file and restart to recover.
 Open **Settings** from the tray menu or main window to configure:
 
 - **Color toggle key** and **Rapid Fire arm key** — app-level hotkeys shared across all
-  profiles (they are intentionally *not* per-profile settings).
+  profiles (they are intentionally *not* per-profile settings). Each hotkey is one key or a
+  combination such as **LCtrl+F8**. A combination fires while its modifiers are held on the
+  assigned side, even if you also hold other modifiers, so **LCtrl+F8** also fires on
+  **LCtrl+LShift+F8**. When one press matches several hotkeys, such as **F8** and
+  **LCtrl+F8**, only the ones with the most modifiers fire.
 - **Enable Debug Logging** — writes verbose input-hook tracing to `debug.log`.
 - **Start minimized** and **Start with Windows** (with optional *run as administrator*).
 

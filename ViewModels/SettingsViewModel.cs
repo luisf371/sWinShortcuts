@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Linq;
 using System.Runtime.CompilerServices;
-using System.Windows.Input;
 using sWinShortcuts.Models;
 using sWinShortcuts.Services;
 using sWinShortcuts.Utilities;
@@ -17,9 +16,9 @@ public sealed class SettingsViewModel(ILoggerService loggerService, IInputHookSe
     private bool _startMinimized;
     private bool _checkForUpdates;
     private bool _enableDebugLogging;
-    private Key _colorToggleKey = Key.None;
-    private Key _rapidFireToggleKey = Key.None;
-    private Key _crosshairOffsetToggleKey = Key.None;
+    private KeyChord _colorToggleKey;
+    private KeyChord _rapidFireToggleKey;
+    private KeyChord _crosshairOffsetToggleKey;
     private bool _hookWatchdogEnabled;
     private bool _advancedModeEnabled;
     private bool _isIniLoaded;
@@ -157,57 +156,57 @@ public sealed class SettingsViewModel(ILoggerService loggerService, IInputHookSe
         }
     }
 
-    /// <summary>Capture-box rule shared by the three app toggle keys: one non-modifier key, or None.</summary>
+    /// <summary>Capture-box rule shared by the three app toggle keys: None, or optional modifiers plus one key.</summary>
     public static Func<KeyChord, string?> ToggleKeyValidator { get; } = KeyBindingRules.AppToggle;
 
     /// <summary>
-    /// The app-wide key that flips the active profile between its Primary and Secondary color presets.
+    /// The app-wide shortcut that flips the active profile between its Primary and Secondary color presets.
     /// The hook receives the update immediately; SettingsWindow persists it when the user saves.
     /// </summary>
-    public Key ColorToggleKey
+    public KeyChord ColorToggleKey
     {
         get => _colorToggleKey;
         set
         {
-            value = KeyInteropUtilities.NormalizeAppToggleKey(value) ?? Key.None;
+            value = KeyInteropUtilities.NormalizeAppToggle(value);
             if (_colorToggleKey == value)
             {
                 return;
             }
 
             _colorToggleKey = value;
-            _inputHookService.SetColorToggleKey(value == Key.None ? null : value);
+            _inputHookService.SetColorToggleKey(value);
             OnPropertyChanged();
         }
     }
 
-    public Key RapidFireToggleKey
+    public KeyChord RapidFireToggleKey
     {
         get => _rapidFireToggleKey;
         set
         {
-            value = KeyInteropUtilities.NormalizeAppToggleKey(value) ?? Key.None;
+            value = KeyInteropUtilities.NormalizeAppToggle(value);
             if (_rapidFireToggleKey == value)
             {
                 return;
             }
 
             _rapidFireToggleKey = value;
-            _inputHookService.SetRapidFireToggleKey(value == Key.None ? null : value);
+            _inputHookService.SetRapidFireToggleKey(value);
             OnPropertyChanged();
         }
     }
 
-    public Key CrosshairOffsetToggleKey
+    public KeyChord CrosshairOffsetToggleKey
     {
         get => _crosshairOffsetToggleKey;
         set
         {
-            value = KeyInteropUtilities.NormalizeAppToggleKey(value) ?? Key.None;
+            value = KeyInteropUtilities.NormalizeAppToggle(value);
             if (_crosshairOffsetToggleKey == value) return;
 
             _crosshairOffsetToggleKey = value;
-            _inputHookService.SetCrosshairOffsetToggleKey(value == Key.None ? null : value);
+            _inputHookService.SetCrosshairOffsetToggleKey(value);
             OnPropertyChanged();
         }
     }
@@ -267,9 +266,9 @@ public sealed class SettingsViewModel(ILoggerService loggerService, IInputHookSe
                 : advancedRaw == "true";
             var startMinimized = ini.GetValue("App", "StartMinimized") == "true";
             var checkForUpdates = ini.GetValue("App", "CheckForUpdates") == "true";
-            var colorToggleKey = KeyInteropUtilities.NormalizeAppToggleKey(ini.GetKey("App", "ColorToggleKey")) ?? Key.None;
-            var rapidFireToggleKey = KeyInteropUtilities.NormalizeAppToggleKey(ini.GetKey("App", "RapidFireToggleKey")) ?? Key.None;
-            var crosshairOffsetToggleKey = KeyInteropUtilities.NormalizeAppToggleKey(ini.GetKey("App", AppSettings.CrosshairOffsetToggleKeyName)) ?? Key.None;
+            var colorToggleKey = AppSettings.GetToggleKey(ini, AppSettings.ColorToggleKeyName);
+            var rapidFireToggleKey = AppSettings.GetToggleKey(ini, AppSettings.RapidFireToggleKeyName);
+            var crosshairOffsetToggleKey = AppSettings.GetToggleKey(ini, AppSettings.CrosshairOffsetToggleKeyName);
 
             SetEnableDebugLoggingProgrammatically(enableDebugLogging);
             HookWatchdogEnabled = hookWatchdogEnabled;
@@ -282,9 +281,9 @@ public sealed class SettingsViewModel(ILoggerService loggerService, IInputHookSe
             // A fresh VM's default values may already match the file while the live services differ.
             _inputHookService.HookWatchdogEnabled = hookWatchdogEnabled;
             _inputHookService.AdvancedModeEnabled = advancedModeEnabled;
-            _inputHookService.SetColorToggleKey(colorToggleKey == Key.None ? null : colorToggleKey);
-            _inputHookService.SetRapidFireToggleKey(rapidFireToggleKey == Key.None ? null : rapidFireToggleKey);
-            _inputHookService.SetCrosshairOffsetToggleKey(crosshairOffsetToggleKey == Key.None ? null : crosshairOffsetToggleKey);
+            _inputHookService.SetColorToggleKey(colorToggleKey);
+            _inputHookService.SetRapidFireToggleKey(rapidFireToggleKey);
+            _inputHookService.SetCrosshairOffsetToggleKey(crosshairOffsetToggleKey);
             IsIniLoaded = true;
             return true;
         }

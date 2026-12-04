@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Windows.Input;
+using sWinShortcuts.Models;
 
 namespace sWinShortcuts.Utilities;
 
@@ -59,43 +60,67 @@ public static class AppSettings
         }
     }
 
-    public static Key? LoadColorToggleKey(string settingsPath)
-        => KeyInteropUtilities.NormalizeAppToggleKey(IniDocument.Load(settingsPath).GetKey("App", ColorToggleKeyName));
+    public static KeyChord LoadColorToggleKey(string settingsPath)
+        => GetToggleKey(IniDocument.Load(settingsPath), ColorToggleKeyName);
 
-    public static void SetColorToggleKey(IniDocument document, Key? key)
+    public static void SetColorToggleKey(IniDocument document, KeyChord chord)
     {
-        SetToggleKey(document, ColorToggleKeyName, key);
+        SetToggleKey(document, ColorToggleKeyName, chord);
     }
 
-    public static Key? LoadRapidFireToggleKey(string settingsPath)
+    public static KeyChord LoadRapidFireToggleKey(string settingsPath)
     {
-        return KeyInteropUtilities.NormalizeAppToggleKey(IniDocument.Load(settingsPath).GetKey("App", RapidFireToggleKeyName));
+        return GetToggleKey(IniDocument.Load(settingsPath), RapidFireToggleKeyName);
     }
 
-    public static Key? LoadCrosshairOffsetToggleKey(string settingsPath)
-        => KeyInteropUtilities.NormalizeAppToggleKey(IniDocument.Load(settingsPath).GetKey("App", CrosshairOffsetToggleKeyName));
+    public static KeyChord LoadCrosshairOffsetToggleKey(string settingsPath)
+        => GetToggleKey(IniDocument.Load(settingsPath), CrosshairOffsetToggleKeyName);
 
-    public static void SetCrosshairOffsetToggleKey(IniDocument document, Key? key)
-        => SetToggleKey(document, CrosshairOffsetToggleKeyName, key);
+    public static void SetCrosshairOffsetToggleKey(IniDocument document, KeyChord chord)
+        => SetToggleKey(document, CrosshairOffsetToggleKeyName, chord);
 
     /// <summary>[App] CheckForUpdates — default OFF: only the literal "true" enables the GitHub update check.</summary>
     public static bool LoadCheckForUpdatesEnabled(string settingsPath)
         => IniDocument.Load(settingsPath).GetValue("App", CheckForUpdatesKeyName) == "true";
 
-    public static void SetRapidFireToggleKey(IniDocument document, Key? key)
+    public static void SetRapidFireToggleKey(IniDocument document, KeyChord chord)
     {
-        SetToggleKey(document, RapidFireToggleKeyName, key);
+        SetToggleKey(document, RapidFireToggleKeyName, chord);
     }
 
-    private static void SetToggleKey(IniDocument document, string name, Key? key)
+    /// <summary>
+    /// Reads an app toggle such as [App] ColorToggleKey. Its prefixes live in ColorToggleModifiers and
+    /// ColorToggleRightModifiers, so an older build still reads the key alone.
+    /// </summary>
+    public static KeyChord GetToggleKey(IniDocument document, string keyName)
+    {
+        var key = KeyInteropUtilities.NormalizeAppToggleKey(document.GetKey("App", keyName));
+        if (key is null)
+        {
+            return KeyChord.None;
+        }
+
+        var (modifiersName, rightModifiersName) = ModifierNames(keyName);
+        var modifiers = document.GetModifierKeys("App", modifiersName, ModifierKeys.None);
+        return KeyChord.FromKey(key.Value, modifiers, document.GetModifierKeys("App", rightModifiersName, ModifierKeys.None));
+    }
+
+    private static void SetToggleKey(IniDocument document, string keyName, KeyChord chord)
     {
         ArgumentNullException.ThrowIfNull(document);
-        key = KeyInteropUtilities.NormalizeAppToggleKey(key);
+        chord = KeyInteropUtilities.NormalizeAppToggle(chord);
 
-        // Persist an explicit unassigned value instead of removing the current setting.
-        var serialized = !key.HasValue || key.Value == Key.None
-            ? "None"
-            : KeySerializer.Serialize(key);
-        document.SetValue("App", name, serialized);
+        // Persist explicit unassigned values instead of removing the current settings.
+        document.SetValue("App", keyName, chord.IsEmpty ? "None" : KeySerializer.Serialize(chord.Input.Key));
+        var (modifiersName, rightModifiersName) = ModifierNames(keyName);
+        document.SetModifierKeys("App", modifiersName, chord.Modifiers);
+        document.SetModifierKeys("App", rightModifiersName, chord.RightModifiers);
+    }
+
+    // ColorToggleKey keeps its prefixes in ColorToggleModifiers and ColorToggleRightModifiers.
+    private static (string Modifiers, string RightModifiers) ModifierNames(string keyName)
+    {
+        var name = keyName[..^"Key".Length];
+        return (name + "Modifiers", name + "RightModifiers");
     }
 }

@@ -538,7 +538,7 @@ public sealed class InputHookDispatcherTests
             var profile = CreateRapidFireProfile();
             service.ConfigureActiveProfileForTesting(profile, foregroundGeneration: 1, altPressed: false);
             service.AdvancedModeEnabled = true;
-            service.SetRapidFireToggleKey(Key.F8);
+            service.SetRapidFireToggleKey(KeyChord.FromKey(Key.F8));
             var events = new List<(object? Sender, RapidFireArmStatus Status)>();
             service.RapidFireArmChanged += (sender, _) =>
                 events.Add((sender, service.GetRapidFireArmStatus()));

@@ -142,10 +142,10 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
     private int selectedTabIndex;
 
     [ObservableProperty]
-    private Key colorToggleKey = Key.None;
+    private KeyChord colorToggleKey;
 
     [ObservableProperty]
-    private Key rapidFireToggleKey = Key.None;
+    private KeyChord rapidFireToggleKey;
 
     // ---- Update banner (session state; pushed only by UpdateCheckService via the dispatcher) ----
 

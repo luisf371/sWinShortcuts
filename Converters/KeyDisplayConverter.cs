@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Windows.Data;
 using System.Windows.Input;
+using sWinShortcuts.Models;
 
 namespace sWinShortcuts.Converters;
 
@@ -10,7 +11,12 @@ public sealed partial class KeyDisplayConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {
-        return value is Key key ? ToDisplayText(key) : "None";
+        return value switch
+        {
+            Key key => ToDisplayText(key),
+            KeyChord chord => chord.ToDisplayText(),
+            _ => "None"
+        };
     }
 
     // Shared with view models that compose key names into row summaries and shortcut text.

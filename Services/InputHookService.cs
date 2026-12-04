@@ -23,7 +23,8 @@ public sealed class InputHookService : IInputHookService
     public event EventHandler? MacroSessionChanged;
     public MacroSessionSnapshot GetMacroSession() => _macros.GetSession();
     public string? GetMacroShortcutError(Profile owner, Guid macroId) => MacroStateMachine.GetShortcutError(
-        owner, macroId, _windowsProfile, _colorToggleVk, Volatile.Read(ref _crosshairOffsetToggleState) & TOGGLE_VK_MASK, _macroRapidFireToggleVk);
+        owner, macroId, _windowsProfile, _colorToggleCode, Volatile.Read(ref _crosshairOffsetToggleState) & ~TOGGLE_DOWN,
+        Volatile.Read(ref _rapidFireToggleCode));
     public Task<MacroRecordingResult> RecordMacroAsync(Profile owner, Guid macroId,
         int availableRows, CancellationToken cancellationToken = default) => _macros.RecordAsync(owner, macroId, availableRows, cancellationToken);
     public void StopMacroRecording() => _macros.StopRecording();
@@ -70,7 +71,9 @@ public sealed class InputHookService : IInputHookService
     private readonly MacroPhysicalState _macroPhysical;
     private readonly MacroStateMachine _macros;
     private int _macroPhysicalRecoveryPending;
-    private int _macroRapidFireToggleVk;
+    // Packed shortcut (KeyInteropUtilities.ToAppToggleCode). The Rapid Fire machine matches only its key, so the hook
+    // checks the modifiers and macro conflicts with this code.
+    private int _rapidFireToggleCode;
     private readonly Func<int, bool> _isPhysicalKeyDown;
 
     private readonly object _profileLock = new();
@@ -80,13 +83,13 @@ public sealed class InputHookService : IInputHookService
         var threadId = Environment.CurrentManagedThreadId;
         return new Random(unchecked((int)(timestamp ^ (threadId << 16))));
     });
-    private volatile int _colorToggleVk;
+    private volatile int _colorToggleCode;
     private bool _colorToggleDownLatched;
-    private int _hookSeenToggleVk;
-    // Keep the VK and held latch together across live reassignment and hook-thread updates.
+    private int _hookSeenToggleCode;
+    // Keep the shortcut code and held latch together across live reassignment and hook-thread updates.
     private int _crosshairOffsetToggleState;
-    private const int TOGGLE_VK_MASK = 0xFF;
-    private const int TOGGLE_DOWN = 0x100;
+    // Above the 16-bit shortcut code.
+    private const int TOGGLE_DOWN = 0x10000;
     private volatile bool _rightButtonPressed;
     private volatile bool _crosshairRightButtonWatch;
     private volatile Profile? _windowsProfile;
@@ -291,8 +294,8 @@ public sealed class InputHookService : IInputHookService
             // Keep owner selection and publication ordered with activation. An inactive
             // profile's removal must not clear the lookup a foreground republish just built.
             var active = _runtime.ActiveProfile;
-            _macros.Rebuild(ReferenceEquals(active, removedProfile) ? null : active, _windowsProfile, _colorToggleVk,
-                Volatile.Read(ref _crosshairOffsetToggleState) & TOGGLE_VK_MASK, Volatile.Read(ref _macroRapidFireToggleVk));
+            _macros.Rebuild(ReferenceEquals(active, removedProfile) ? null : active, _windowsProfile, _colorToggleCode,
+                Volatile.Read(ref _crosshairOffsetToggleState) & ~TOGGLE_DOWN, Volatile.Read(ref _rapidFireToggleCode));
         }
     }
 
@@ -1340,15 +1343,12 @@ public sealed class InputHookService : IInputHookService
         }
     }
 
-    public void SetColorToggleKey(Key? key)
+    public void SetColorToggleKey(KeyChord chord)
     {
-        key = KeyInteropUtilities.NormalizeAppToggleKey(key);
-        var vk = key.HasValue ? KeyInteropUtilities.ToVirtualKey(key.Value) : 0;
-
-        // Publish ONLY the volatile VK from this (worker/UI) thread; the fire-once latch is owned by the hook
+        // Publish ONLY the volatile code from this (worker/UI) thread; the fire-once latch is owned by the hook
         // thread. Because the key is never suppressed, a stale latch across this change costs at most one
         // missed/extra flip — so no cross-thread latch reset (which would itself be a race) is needed.
-        _colorToggleVk = vk;
+        _colorToggleCode = KeyInteropUtilities.ToAppToggleCode(chord);
         _macros.Cancel("App toggle shortcuts changed.", playbackOnly: true);
         RebuildMacroLookup();
     }
@@ -1386,13 +1386,13 @@ public sealed class InputHookService : IInputHookService
         if (_crosshairRightButtonWatch) RightButtonStateChanged?.Invoke(this, isDown);
     }
 
-    public void SetCrosshairOffsetToggleKey(Key? key)
+    public void SetCrosshairOffsetToggleKey(KeyChord chord)
     {
-        key = KeyInteropUtilities.NormalizeAppToggleKey(key);
-        var vk = key.HasValue ? KeyInteropUtilities.ToVirtualKey(key.Value) : 0;
-        if ((Volatile.Read(ref _crosshairOffsetToggleState) & TOGGLE_VK_MASK) == vk) return;
+        var code = KeyInteropUtilities.ToAppToggleCode(chord);
+        if ((Volatile.Read(ref _crosshairOffsetToggleState) & ~TOGGLE_DOWN) == code) return;
+        var vk = KeyInteropUtilities.AppToggleVirtualKey(code);
         Interlocked.Exchange(ref _crosshairOffsetToggleState,
-            vk | (vk != 0 && _isPhysicalKeyDown(vk) ? TOGGLE_DOWN : 0));
+            code | (vk != 0 && _isPhysicalKeyDown(vk) ? TOGGLE_DOWN : 0));
         _macros.Cancel("App toggle shortcuts changed.", playbackOnly: true);
         RebuildMacroLookup();
     }
@@ -1401,16 +1401,18 @@ public sealed class InputHookService : IInputHookService
     {
         SeedMacroPhysicalState();
         // Reconcile missed UPs at input-stream boundaries without treating held-key repeats as presses.
-        var colorToggleVk = _colorToggleVk;
+        var colorToggleCode = _colorToggleCode;
+        var colorToggleVk = KeyInteropUtilities.AppToggleVirtualKey(colorToggleCode);
         _colorToggleDownLatched = colorToggleVk != 0 && _isPhysicalKeyDown(colorToggleVk);
-        _hookSeenToggleVk = colorToggleVk;
+        _hookSeenToggleCode = colorToggleCode;
         _rapidFire.SeedTogglePhysicalState(_isPhysicalKeyDown);
         _winKeyBlocker.Reset(_isPhysicalKeyDown);
 
         var state = Volatile.Read(ref _crosshairOffsetToggleState);
-        var vk = state & TOGGLE_VK_MASK;
+        var code = state & ~TOGGLE_DOWN;
+        var vk = KeyInteropUtilities.AppToggleVirtualKey(code);
         Interlocked.CompareExchange(ref _crosshairOffsetToggleState,
-            vk | (vk != 0 && _isPhysicalKeyDown(vk) ? TOGGLE_DOWN : 0), state);
+            code | (vk != 0 && _isPhysicalKeyDown(vk) ? TOGGLE_DOWN : 0), state);
     }
 
     private void SeedMacroPhysicalState()
@@ -1446,13 +1448,13 @@ public sealed class InputHookService : IInputHookService
             SeedMacroPhysicalState();
     }
 
-    public void SetRapidFireToggleKey(Key? key)
+    public void SetRapidFireToggleKey(KeyChord chord)
     {
-        key = KeyInteropUtilities.NormalizeAppToggleKey(key);
-        Volatile.Write(ref _macroRapidFireToggleVk, key.HasValue ? KeyInteropUtilities.ToVirtualKey(key.Value) : 0);
+        chord = KeyInteropUtilities.NormalizeAppToggle(chord);
+        Volatile.Write(ref _rapidFireToggleCode, KeyInteropUtilities.ToAppToggleCode(chord));
         _macros.Cancel("App toggle shortcuts changed.", playbackOnly: true);
         RebuildMacroLookup();
-        if (_rapidFire.SetToggleKey(key))
+        if (_rapidFire.SetToggleKey(chord.Input.Key))
         {
             RaiseRapidFireArmChanged();
         }
@@ -1595,7 +1597,8 @@ public sealed class InputHookService : IInputHookService
         var allowToggle = !macroDecision.HasValue && !recordingPaused && !recordingPassThrough;
         HandleColorToggle(vkCode, isKeyDown, isKeyUp, allowToggle);
         HandleCrosshairOffsetToggle(vkCode, isKeyDown, isKeyUp, allowToggle);
-        if (_rapidFire.HandleToggleKey(vkCode, isKeyDown, isKeyUp, allowToggle))
+        if (_rapidFire.HandleToggleKey(vkCode, isKeyDown, isKeyUp,
+                allowToggle && AppToggleFires(Volatile.Read(ref _rapidFireToggleCode), vkCode)))
         {
             RaiseRapidFireArmChanged();
         }
@@ -1699,16 +1702,17 @@ public sealed class InputHookService : IInputHookService
     // watchdog reinstall. (Users should pick a key not otherwise used, since it still reaches the focused app.)
     private void HandleColorToggle(int vkCode, bool isKeyDown, bool isKeyUp, bool allowToggle = true)
     {
-        var toggleVk = _colorToggleVk;
+        var toggleCode = _colorToggleCode;
 
-        // Clear the fire-once latch when the assigned key CHANGES, so the new key's first press fires (parity)
-        // even if the old key's UP was never seen. Hook-thread-only; no suppression, so this can't strand a key.
-        if (toggleVk != _hookSeenToggleVk)
+        // Clear the fire-once latch when the assigned shortcut CHANGES, so the new shortcut's first press fires
+        // (parity) even if the old key's UP was never seen. Hook-thread-only; no suppression, so this can't strand a key.
+        if (toggleCode != _hookSeenToggleCode)
         {
-            _hookSeenToggleVk = toggleVk;
+            _hookSeenToggleCode = toggleCode;
             _colorToggleDownLatched = false;
         }
 
+        var toggleVk = KeyInteropUtilities.AppToggleVirtualKey(toggleCode);
         if (toggleVk == 0 || vkCode != toggleVk)
         {
             return;
@@ -1719,7 +1723,7 @@ public sealed class InputHookService : IInputHookService
             if (!_colorToggleDownLatched)
             {
                 _colorToggleDownLatched = true;
-                if (allowToggle) ColorVariantToggleRequested?.Invoke(this, EventArgs.Empty);
+                if (allowToggle && AppToggleFires(toggleCode, vkCode)) ColorVariantToggleRequested?.Invoke(this, EventArgs.Empty);
             }
         }
         else if (isKeyUp)
@@ -1731,7 +1735,8 @@ public sealed class InputHookService : IInputHookService
     private void HandleCrosshairOffsetToggle(int vkCode, bool isKeyDown, bool isKeyUp, bool allowToggle = true)
     {
         var state = Volatile.Read(ref _crosshairOffsetToggleState);
-        var toggleVk = state & TOGGLE_VK_MASK;
+        var toggleCode = state & ~TOGGLE_DOWN;
+        var toggleVk = KeyInteropUtilities.AppToggleVirtualKey(toggleCode);
         if (toggleVk == 0 || vkCode != toggleVk) return;
 
         if (isKeyDown && (state & TOGGLE_DOWN) == 0)
@@ -1740,6 +1745,7 @@ public sealed class InputHookService : IInputHookService
             var generation = _runtime.ActiveProfileGeneration;
             if (Interlocked.CompareExchange(ref _crosshairOffsetToggleState, state | TOGGLE_DOWN, state) == state
                 && allowToggle
+                && AppToggleFires(toggleCode, vkCode)
                 && generation == _runtime.PublishedForegroundGeneration
                 && generation == _runtime.ActiveProfileGeneration
                 && ReferenceEquals(profile, _runtime.ActiveProfile))
@@ -1749,8 +1755,25 @@ public sealed class InputHookService : IInputHookService
         }
         else if (isKeyUp)
         {
-            Interlocked.CompareExchange(ref _crosshairOffsetToggleState, toggleVk, state);
+            Interlocked.CompareExchange(ref _crosshairOffsetToggleState, toggleCode, state);
         }
+    }
+
+    // A toggle fires when its key is pressed with its modifiers held on their saved sides; extra modifiers are allowed, as
+    // for the Auto-Run trigger. When one press matches several toggles, only those with the most modifiers fire, so F8 and
+    // LCtrl+F8 can do different things. MacroStateMachine.FiresAppToggle applies the modifier rule to macro conflicts.
+    private bool AppToggleFires(int code, int vkCode)
+    {
+        if (!Matches(code)) return false;
+        var count = ModifierCount(code);
+        return !Outranks(_colorToggleCode) && !Outranks(Volatile.Read(ref _crosshairOffsetToggleState) & ~TOGGLE_DOWN) &&
+               !Outranks(Volatile.Read(ref _rapidFireToggleCode));
+
+        bool Matches(int toggle) => KeyInteropUtilities.AppToggleVirtualKey(toggle) == vkCode && _macroPhysical.SidesHeld(
+            KeyInteropUtilities.AppToggleModifiers(toggle), KeyInteropUtilities.AppToggleRightModifiers(toggle));
+        bool Outranks(int toggle) => ModifierCount(toggle) > count && Matches(toggle);
+        static int ModifierCount(int toggle) =>
+            System.Numerics.BitOperations.PopCount((uint)KeyInteropUtilities.AppToggleModifiers(toggle));
     }
 
     // ==================== HOLD BREATH PANIC ====================

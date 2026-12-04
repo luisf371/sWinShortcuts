@@ -207,22 +207,22 @@ public sealed class FakeInputHookService : IInputHookService
         WindowsProfile = profile;
     }
 
-    public Key? LastColorToggleKey { get; private set; }
+    public KeyChord LastColorToggleKey { get; private set; }
 
-    public void SetColorToggleKey(Key? key)
+    public void SetColorToggleKey(KeyChord chord)
     {
-        LastColorToggleKey = key;
+        LastColorToggleKey = chord;
     }
 
-    public Key? LastRapidFireToggleKey { get; private set; }
+    public KeyChord LastRapidFireToggleKey { get; private set; }
 
-    public Key? LastCrosshairOffsetToggleKey { get; private set; }
+    public KeyChord LastCrosshairOffsetToggleKey { get; private set; }
 
-    public void SetCrosshairOffsetToggleKey(Key? key) => LastCrosshairOffsetToggleKey = key;
+    public void SetCrosshairOffsetToggleKey(KeyChord chord) => LastCrosshairOffsetToggleKey = chord;
 
-    public void SetRapidFireToggleKey(Key? key)
+    public void SetRapidFireToggleKey(KeyChord chord)
     {
-        LastRapidFireToggleKey = key;
+        LastRapidFireToggleKey = chord;
     }
 
     /// <summary>Test helper: simulate the user pressing the assigned global color-toggle key.</summary>

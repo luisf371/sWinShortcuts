@@ -13,7 +13,7 @@ namespace sWinShortcuts.Utilities;
 public static class KeyBindingRules
 {
     public const string AltIsModifierMessage = "Alt is the Alt + Shortcut modifier";
-    public const string AppToggleModifierMessage = "App toggle keys can't be modifiers";
+    public const string AppToggleModifierMessage = "Modifiers need a key";
 
     // Delegate instances for XAML ({x:Static}) capture-box validators.
     public static Func<KeyChord, string?> AssignableKeyValidator { get; } = AssignableKey;
@@ -33,7 +33,10 @@ public static class KeyBindingRules
             : CantUse(chord);
     }
 
-    /// <summary>App toggle keys (Color, Rapid Fire, Crosshair offset): one non-modifier key, or None.</summary>
+    /// <summary>
+    /// App toggle keys (Color, Rapid Fire, Crosshair offset): None, or optional Ctrl/Alt/Shift/Win prefixes plus one
+    /// non-modifier key.
+    /// </summary>
     public static string? AppToggle(KeyChord chord)
     {
         if (chord.IsEmpty)
@@ -41,7 +44,8 @@ public static class KeyBindingRules
             return null;
         }
 
-        if (chord.Input.Kind != InputTriggerKind.KeyboardKey || !KeyCatalog.IsAssignable(chord.Input.Key))
+        if (!MacroValidation.IsValidModifiers(chord.Modifiers) ||
+            chord.Input.Kind != InputTriggerKind.KeyboardKey || !KeyCatalog.IsAssignable(chord.Input.Key))
         {
             return CantUse(chord);
         }

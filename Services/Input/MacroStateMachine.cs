@@ -293,7 +293,8 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
             : value;
     }
 
-    internal void Rebuild(Profile? profile, Profile? windows, int colorVk, int crosshairVk, int rapidFireVk)
+    // The toggle codes come from KeyInteropUtilities.ToAppToggleCode.
+    internal void Rebuild(Profile? profile, Profile? windows, int colorCode, int crosshairCode, int rapidFireCode)
     {
         var entries = new List<Entry>();
         if (profile is { IsEnabled: true, IsWindowsProfile: false } && profile.Macros.IsEnabled && !profile.IsPersistenceSuspended &&
@@ -302,7 +303,7 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
             foreach (var definition in profile.Macros.Definitions)
             {
                 if (definition.IsEnabled && MacroValidation.GetPlaybackError(definition) is null &&
-                    GetShortcutError(profile, definition.Id, windows, colorVk, crosshairVk, rapidFireVk) is null)
+                    GetShortcutError(profile, definition.Id, windows, colorCode, crosshairCode, rapidFireCode) is null)
                     entries.Add(new Entry(profile, definition with { Steps = (MacroStep[])definition.Steps.Clone() },
                         KeyInteropUtilities.ToVirtualKey(definition.ShortcutKey)));
             }
@@ -317,7 +318,7 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
         Cancel("Macro settings changed.", owner, playbackOnly: true);
     }
 
-    internal static string? GetShortcutError(Profile profile, Guid id, Profile? windows, int colorVk, int crosshairVk, int rapidFireVk)
+    internal static string? GetShortcutError(Profile profile, Guid id, Profile? windows, int colorCode, int crosshairCode, int rapidFireCode)
     {
         var definition = Array.Find(profile.Macros.Definitions, m => m.Id == id);
         if (definition is null || definition.ShortcutTrigger.Kind == InputTriggerKind.None) return null;
@@ -342,7 +343,10 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
         }
         var vk = KeyInteropUtilities.ToVirtualKey(definition.ShortcutKey);
         if (vk == EMERGENCY_STOP_VK) return "F12 is reserved for emergency cancellation.";
-        if (vk == colorVk || vk == crosshairVk || vk == rapidFireVk) return "This key is assigned to an app-level toggle.";
+        var right = definition.ShortcutRightModifiers;
+        if (FiresAppToggle(colorCode, vk, mods, right) || FiresAppToggle(crosshairCode, vk, mods, right) ||
+            FiresAppToggle(rapidFireCode, vk, mods, right))
+            return "This key is assigned to an app-level toggle.";
         if ((mods & ModifierKeys.Windows) != 0 && windows is { IsEnabled: true } && windows.WindowsLauncher.IsEnabled &&
             windows.WindowsLauncher.Launchers.TryGetValue(definition.ShortcutKey, out var launcher) && !string.IsNullOrWhiteSpace(launcher.Path))
             return "Windows Launcher uses this shortcut.";
@@ -366,6 +370,15 @@ internal sealed class MacroStateMachine : IInputCommandGuard, IDisposable
             profile.RightClickHoldBreath.PanicTrigger == InputTrigger.FromKey(definition.ShortcutKey))
             return "Hold-Breath Early Cancel uses this key.";
         return null;
+    }
+
+    // An app toggle fires when its modifiers are held on their saved sides, extras allowed, so a macro shortcut
+    // conflicts only when it holds every one of them on the same side.
+    private static bool FiresAppToggle(int code, int vk, ModifierKeys mods, ModifierKeys right)
+    {
+        var toggleMods = KeyInteropUtilities.AppToggleModifiers(code);
+        return KeyInteropUtilities.AppToggleVirtualKey(code) == vk && (mods & toggleMods) == toggleMods &&
+               ((right ^ KeyInteropUtilities.AppToggleRightModifiers(code)) & toggleMods) == 0;
     }
 
     // null continues ordinary feature dispatch; true suppresses a pair; false gives a physical takeover priority.

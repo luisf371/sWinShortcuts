@@ -298,10 +298,8 @@ public partial class MainWindow : Window
         {
             var document = await AppSettings.LoadAsync(_settingsPath);
             if (_isClosed) return;
-            _viewModel.ColorToggleKey = KeyInteropUtilities.NormalizeAppToggleKey(
-                document.GetKey("App", AppSettings.ColorToggleKeyName)) ?? System.Windows.Input.Key.None;
-            _viewModel.RapidFireToggleKey = KeyInteropUtilities.NormalizeAppToggleKey(
-                document.GetKey("App", AppSettings.RapidFireToggleKeyName)) ?? System.Windows.Input.Key.None;
+            _viewModel.ColorToggleKey = AppSettings.GetToggleKey(document, AppSettings.ColorToggleKeyName);
+            _viewModel.RapidFireToggleKey = AppSettings.GetToggleKey(document, AppSettings.RapidFireToggleKeyName);
             var enabled = document.GetValue("App", AppSettings.CheckForUpdatesKeyName) == "true";
             var wasEnabled = _updateCheck.Enabled;
             _updateCheck.Enabled = enabled;
@@ -371,8 +369,8 @@ public partial class MainWindow : Window
     {
         try
         {
-            _viewModel.ColorToggleKey = AppSettings.LoadColorToggleKey(_settingsPath) ?? System.Windows.Input.Key.None;
-            _viewModel.RapidFireToggleKey = AppSettings.LoadRapidFireToggleKey(_settingsPath) ?? System.Windows.Input.Key.None;
+            _viewModel.ColorToggleKey = AppSettings.LoadColorToggleKey(_settingsPath);
+            _viewModel.RapidFireToggleKey = AppSettings.LoadRapidFireToggleKey(_settingsPath);
         }
         catch (Exception ex)
         {

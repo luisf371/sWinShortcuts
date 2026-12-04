@@ -1,7 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Windows;
-using System.Windows.Input;
+using sWinShortcuts.Models;
 using sWinShortcuts.Services;
 using sWinShortcuts.Utilities;
 using sWinShortcuts.ViewModels;
@@ -24,9 +24,9 @@ public partial class SettingsWindow : Window
     // leaves e.g. Advanced Mode disabled (which already released gated input state) or the watchdog off.
     private bool _baselineDebugLogging;
     private bool _baselineWatchdog;
-    private Key _baselineColorToggleKey;
-    private Key _baselineRapidFireToggleKey;
-    private Key _baselineCrosshairOffsetToggleKey;
+    private KeyChord _baselineColorToggleKey;
+    private KeyChord _baselineRapidFireToggleKey;
+    private KeyChord _baselineCrosshairOffsetToggleKey;
     private bool _baselineAdvancedMode;
     private bool _baselineVmStartWithWindows;
     private bool _baselineVmStartAsAdmin;

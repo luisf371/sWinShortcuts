@@ -75,19 +75,19 @@ public interface IInputHookService : IKeyCaptureSource, IDisposable
     void SetRightButtonObservation(bool enabled);
 
     /// <summary>
-    /// Sets (or clears, when null) the GLOBAL key that toggles the active profile's color preset. Detected
+    /// Sets (or clears, when None) the GLOBAL shortcut that toggles the active profile's color preset. Detected
     /// on the low-level keyboard hook and passed through to applications. Live-updatable.
     /// </summary>
-    void SetColorToggleKey(Key? key);
+    void SetColorToggleKey(KeyChord chord);
 
-    /// <summary>Sets the app-wide crosshair offset key. The physical key still passes through to applications.</summary>
-    void SetCrosshairOffsetToggleKey(Key? key);
+    /// <summary>Sets the app-wide crosshair offset shortcut. The physical keys still pass through to applications.</summary>
+    void SetCrosshairOffsetToggleKey(KeyChord chord);
 
     /// <summary>
-    /// Sets (or clears, when null) the GLOBAL key that arms or disarms Rapid Fire for the active
+    /// Sets (or clears, when None) the GLOBAL shortcut that arms or disarms Rapid Fire for the active
     /// profile. Detected on the low-level keyboard hook and passed through to applications.
     /// </summary>
-    void SetRapidFireToggleKey(Key? key);
+    void SetRapidFireToggleKey(KeyChord chord);
 
     /// <summary>
     /// Enables the hook-loss watchdog (default true). When false, the watchdog neither probes nor

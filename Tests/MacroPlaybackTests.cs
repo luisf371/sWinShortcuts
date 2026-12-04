@@ -365,12 +365,12 @@ public sealed class MacroPlaybackTests
         var sender = new RecordingInputSender();
         using var service = Create(sender, out var profile, MacroPresses.Press(Key.A));
         var id = profile.Macros.Definitions[0].Id;
-        service.SetColorToggleKey(Key.F6);
+        service.SetColorToggleKey(KeyChord.FromKey(Key.F6));
         Assert.NotNull(service.GetMacroShortcutError(profile, id));
         Assert.False(service.DispatchDecodedKeyboardEvent(0x75, true, false));
         Assert.False(service.DispatchDecodedKeyboardEvent(0x75, false, true));
         Assert.Empty(sender.Transitions);
-        service.SetColorToggleKey(null);
+        service.SetColorToggleKey(KeyChord.None);
         Assert.Null(service.GetMacroShortcutError(profile, id));
         Press(service, 0x75);
         WaitUntil(() => sender.Transitions.Any(x => x.Key == Key.A && !x.IsDown));
@@ -493,6 +493,31 @@ public sealed class MacroPlaybackTests
         var error = MacroStateMachine.GetShortcutError(profile, macro.Id, null, 0, 0, 0);
 
         Assert.Equal(conflicts ? "Auto-Run uses this shortcut." : null, error);
+    }
+
+    [Theory]
+    [InlineData(ModifierKeys.None, ModifierKeys.None, ModifierKeys.Control, ModifierKeys.None, true)]
+    [InlineData(ModifierKeys.Control, ModifierKeys.None, ModifierKeys.Control | ModifierKeys.Shift, ModifierKeys.None, true)]
+    [InlineData(ModifierKeys.Control, ModifierKeys.Control, ModifierKeys.Control, ModifierKeys.Control, true)]
+    [InlineData(ModifierKeys.Control, ModifierKeys.None, ModifierKeys.None, ModifierKeys.None, false)]
+    [InlineData(ModifierKeys.Control | ModifierKeys.Shift, ModifierKeys.None, ModifierKeys.Control, ModifierKeys.None, false)]
+    [InlineData(ModifierKeys.Control, ModifierKeys.Control, ModifierKeys.Control, ModifierKeys.None, false)]
+    public void GetShortcutError_AppToggleChord_ConflictsOnlyWhenTheToggleFiresOnTheShortcut(
+        ModifierKeys toggleModifiers, ModifierKeys toggleRight, ModifierKeys macroModifiers, ModifierKeys macroRight, bool conflicts)
+    {
+        var profile = new Profile { Name = "Game", Executable = "game.exe" };
+        profile.Macros.IsEnabled = true;
+        var macro = new MacroDefinition
+        {
+            IsEnabled = true, ShortcutKey = Key.F6, ShortcutModifiers = macroModifiers, ShortcutRightModifiers = macroRight
+        };
+        profile.Macros.Definitions = [macro];
+        var toggle = sWinShortcuts.Utilities.KeyInteropUtilities.ToAppToggleCode(KeyChord.FromKey(Key.F6, toggleModifiers, toggleRight));
+        var expected = conflicts ? "This key is assigned to an app-level toggle." : null;
+
+        Assert.Equal(expected, MacroStateMachine.GetShortcutError(profile, macro.Id, null, toggle, 0, 0));
+        Assert.Equal(expected, MacroStateMachine.GetShortcutError(profile, macro.Id, null, 0, toggle, 0));
+        Assert.Equal(expected, MacroStateMachine.GetShortcutError(profile, macro.Id, null, 0, 0, toggle));
     }
 
     internal static InputHookService Create(RecordingInputSender sender, out Profile profile, params MacroStep[] steps)

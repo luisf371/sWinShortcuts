@@ -322,7 +322,7 @@ public sealed class KeyCaptureGateTests
         using var service = InputHookServiceTestExtensions.CreateWithFakeForeground(new NullLoggerService(), new RecordingInputSender());
         var toggles = 0;
         service.ColorVariantToggleRequested += (_, _) => toggles++;
-        service.SetColorToggleKey(Key.F8);
+        service.SetColorToggleKey(KeyChord.FromKey(Key.F8));
         var vk = KeyInterop.VirtualKeyFromKey(Key.F8);
 
         Assert.False(service.DispatchDecodedKeyboardEvent(vk, isKeyDown: false, isKeyUp: true));

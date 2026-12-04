@@ -6,6 +6,14 @@ All notable changes, new features, improvements, and bug fixes for **sWinShortcu
 
 ## Unreleased
 
+### Added
+- **Hotkey combinations**: the hotkeys in **Settings**, under **Hotkeys**, accept a combination such as **LCtrl+F8** as well as a single key.
+  - Click **Assign**, hold Ctrl, Alt, Shift or Win, press the key, then let go. The side you press is kept, so **LCtrl+F8** and **RCtrl+F8** are different hotkeys.
+  - A combination still fires while you hold extra modifiers, such as Shift to sprint.
+  - Hotkeys can share a key. With **F8** and **LCtrl+F8** assigned, pressing **LCtrl+F8** fires only the hotkey with more modifiers.
+  - A macro on the same key keeps working unless it uses all of the hotkey's modifiers, such as **F8** or **LShift+F8** when the hotkey is **LCtrl+F8**.
+  - The modifiers are saved as `[App] ColorToggleModifiers`, `RapidFireToggleModifiers` and `CrosshairOffsetToggleModifiers`, with right-hand sides in the matching `RightModifiers` keys such as `ColorToggleRightModifiers`. Older builds ignore them and use the key alone.
+
 ### Fixed
 - **Auto-Run**: pressing the Auto-Run shortcut while you hold W to take control now keeps Auto-Run on, and it resumes when you let go of W.
 - **Macro playback badge**: fixed cursor stutter and delayed key presses when **Show steps being played** is on.
