@@ -166,12 +166,12 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
 
     public bool ShowUpdateBanner => UpdateAvailable && !UpdateBannerDismissed;
 
-    /// <summary>Called (dispatcher-only) by UpdateCheckService when a newer build exists.</summary>
-    public void NotifyUpdateAvailable(int latestBuild, int? currentBuild)
+    /// <summary>Called (dispatcher-only) by UpdateCheckService when a newer release exists.</summary>
+    public void NotifyUpdateAvailable(string latestVersion, string? currentVersion)
     {
-        UpdateBannerText = currentBuild is > 0
-            ? $"Update available — Build {latestBuild} (you have Build {currentBuild})"
-            : $"Update available — Build {latestBuild}";
+        UpdateBannerText = !string.IsNullOrWhiteSpace(currentVersion)
+            ? $"Update available — v{latestVersion} (you have v{currentVersion})"
+            : $"Update available — v{latestVersion}";
         UpdateAvailable = true;
     }
 

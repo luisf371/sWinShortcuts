@@ -189,15 +189,15 @@
 
         </ScrollViewer>
 
-        <!-- Build stamp: CI bakes the workflow run number into the exe (matches the "build-N"
-             GitHub Release tag). "Build dev" = locally built, not from CI. -->
+        <!-- Version stamp: release builds show "vX.Y.Z" (matching the GitHub release tag);
+             local builds show "vX.Y.Z-dev" with a compile timestamp. -->
         <TextBlock x:Name="BuildLabel"
                    Grid.Row="1"
                    HorizontalAlignment="Left"
                    VerticalAlignment="Bottom"
                    FontSize="11"
                    Foreground="{DynamicResource ForegroundSecondaryBrush}"
-                   ToolTip="CI build that produced this executable (matches the build-N GitHub release tag). 'Build dev' means a local build."
+                   ToolTip="Application version (matches the vX.Y.Z GitHub release tag). A '-dev' suffix means a local build."
                    ToolTipService.InitialShowDelay="0"/>
 
         <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">

@@ -12,36 +12,66 @@ namespace Tests;
 // UpdateCheckService: the pure parse/compare core is tested directly; the service-level tests use
 // the internal seam ctor (inline enqueue, canned fetch, temp-dir settings path).
 //
-// CI-PIN RULE — every service-level test sets CurrentBuildNumber explicitly. The CI gate builds this
-// test project with -p:BuildNumber=<run number> (ci.yml), and that MSBuild global property propagates
-// to the referenced app project, so the ambient BuildInfo.Number is NUMERIC in the CI test host but
-// "dev" locally. An unpinned test would pass in one host and pass vacuously (or fail) in the other.
-// Convention: tests expecting >=1 fetch pin "42"; the dev-build test pins "dev".
+// CI-PIN RULE — every service-level test sets CurrentVersion explicitly. A ci.yml release run
+// builds this test project with -p:IsReleaseBuild=true, and that MSBuild global property
+// propagates to the referenced app project, so ambient BuildInfo.Version is "X.Y.Z" in a
+// release run but "X.Y.Z-dev" locally and in other CI runs. An unpinned test would pass in one host and
+// pass vacuously (or fail) in the other.
+// Convention: tests expecting >=1 fetch pin "1.0.0"; the dev-build test pins "1.0.0-dev".
 public sealed class UpdateCheckServiceTests
 {
-    private const string NewerBuildPayload = "{\"tag_name\":\"build-99\"}";
+    private const string NewerReleasePayload = "{\"tag_name\":\"v1.2.0\"}";
 
     // ---- pure helpers ----
 
     [Theory]
-    [InlineData("build-42", 42)]
-    [InlineData("Build-7", 7)]      // prefix is OrdinalIgnoreCase
-    [InlineData(" build-42 ", 42)]  // surrounding whitespace is trimmed
-    public void ParseBuildNumber_BuildTag_ReturnsNumber(string tagName, int expected)
+    [InlineData("v1.0.0", 1, 0, 0)]
+    [InlineData("V2.10.3", 2, 10, 3)]     // prefix is OrdinalIgnoreCase
+    [InlineData(" v0.4.12 ", 0, 4, 12)]   // surrounding whitespace is trimmed
+    public void ParseReleaseTag_SemVerTag_ReturnsVersion(string tagName, int major, int minor, int patch)
     {
-        Assert.Equal(expected, UpdateCheckService.ParseBuildNumber(tagName));
+        Assert.Equal(new Version(major, minor, patch), UpdateCheckService.ParseReleaseTag(tagName));
     }
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
-    [InlineData("v1.2.3")]
-    [InlineData("build-x")]
-    [InlineData("build-")]
-    [InlineData("42")]
-    public void ParseBuildNumber_NonBuildFormat_ReturnsNull(string? tagName)
+    [InlineData("1.2.3")]
+    [InlineData("build-164")]
+    [InlineData("v1.2")]
+    [InlineData("v1.2.3.4")]
+    [InlineData("v1.2.3-beta.1")]
+    [InlineData("v1.2.3+abc")]
+    [InlineData("v01.2.3")]
+    [InlineData("v1.02.3")]
+    [InlineData("v1.2.03")]
+    [InlineData("v-1.0.0")]
+    [InlineData("v1.x.0")]
+    public void ParseReleaseTag_NonReleaseFormat_ReturnsNull(string? tagName)
     {
-        Assert.Null(UpdateCheckService.ParseBuildNumber(tagName));
+        Assert.Null(UpdateCheckService.ParseReleaseTag(tagName));
+    }
+
+    [Theory]
+    [InlineData("1.0.0", 1, 0, 0)]
+    [InlineData(" 2.10.3 ", 2, 10, 3)]
+    public void ParseCurrent_ReleaseVersion_ReturnsVersion(string version, int major, int minor, int patch)
+    {
+        Assert.Equal(new Version(major, minor, patch), UpdateCheckService.ParseCurrent(version));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("dev")]
+    [InlineData("1.0.0-dev")]
+    [InlineData("v1.0.0")]
+    [InlineData("1.0")]
+    [InlineData("1.0.0.0")]
+    [InlineData("01.0.0")]
+    public void ParseCurrent_DevOrMalformedVersion_ReturnsNull(string? version)
+    {
+        Assert.Null(UpdateCheckService.ParseCurrent(version));
     }
 
     [Fact]
@@ -49,15 +79,15 @@ public sealed class UpdateCheckServiceTests
     {
         // Trimmed real releases/latest payload shape (irrelevant sibling members included).
         var json = "{\"url\":\"https://api.github.com/repos/luisf371/sWinShortcuts/releases/1\","
-            + "\"tag_name\":\"build-42\","
-            + "\"html_url\":\"https://github.com/luisf371/sWinShortcuts/releases/tag/build-42\"}";
+            + "\"tag_name\":\"v1.2.0\","
+            + "\"html_url\":\"https://github.com/luisf371/sWinShortcuts/releases/tag/v1.2.0\"}";
 
-        Assert.Equal("build-42", UpdateCheckService.ParseLatestTag(json));
+        Assert.Equal("v1.2.0", UpdateCheckService.ParseLatestTag(json));
     }
 
     [Theory]
     [InlineData("not json at all")]
-    [InlineData("{\"tag_name\":\"build-42\"")] // truncated JSON
+    [InlineData("{\"tag_name\":\"v1.2.0\"")] // truncated JSON
     public void ParseLatestTag_MalformedJson_ReturnsNull(string json)
     {
         Assert.Null(UpdateCheckService.ParseLatestTag(json));
@@ -71,56 +101,62 @@ public sealed class UpdateCheckServiceTests
         Assert.Null(UpdateCheckService.ParseLatestTag(json));
     }
 
-    [Fact]
-    public void ShouldNotify_LatestGreaterThanCurrent_True()
+    [Theory]
+    [InlineData(1, 0, 1, "1.0.0")]
+    [InlineData(1, 10, 0, "1.2.0")] // numeric comparison, not string sort
+    [InlineData(2, 0, 0, "1.9.9")]
+    public void ShouldNotify_LatestGreaterThanCurrent_True(int major, int minor, int patch, string current)
     {
-        Assert.True(UpdateCheckService.ShouldNotify(99, "42"));
+        Assert.True(UpdateCheckService.ShouldNotify(new Version(major, minor, patch), current));
     }
 
     [Theory]
-    [InlineData(42, "42")] // equal
-    [InlineData(7, "42")]  // older
-    public void ShouldNotify_EqualOrOlder_ReturnsFalse(int latest, string current)
+    [InlineData(1, 0, 0, "1.0.0")] // equal
+    [InlineData(1, 0, 0, "1.0.1")] // older patch
+    [InlineData(1, 2, 0, "1.10.0")] // older minor
+    public void ShouldNotify_EqualOrOlder_ReturnsFalse(int major, int minor, int patch, string current)
     {
-        Assert.False(UpdateCheckService.ShouldNotify(latest, current));
+        Assert.False(UpdateCheckService.ShouldNotify(new Version(major, minor, patch), current));
     }
 
-    [Fact]
-    public void ShouldNotify_CurrentNotNumeric_ReturnsFalse()
+    [Theory]
+    [InlineData("1.0.0-dev")]
+    [InlineData("dev")]
+    public void ShouldNotify_CurrentIsDevBuild_ReturnsFalse(string current)
     {
-        Assert.False(UpdateCheckService.ShouldNotify(99, "dev"));
+        Assert.False(UpdateCheckService.ShouldNotify(new Version(2, 0, 0), current));
     }
 
     [Fact]
     public void ShouldNotify_NullLatest_ReturnsFalse()
     {
-        Assert.False(UpdateCheckService.ShouldNotify(null, "42"));
+        Assert.False(UpdateCheckService.ShouldNotify(null, "1.0.0"));
     }
 
-    // ---- service level (seam ctor; CurrentBuildNumber always pinned per the CI-pin rule) ----
+    // ---- service level (seam ctor; CurrentVersion always pinned per the CI-pin rule) ----
 
     [Fact]
-    public async Task CheckAsync_NewerBuild_NotifiesViewModel()
+    public async Task CheckAsync_NewerRelease_NotifiesViewModel()
     {
         var vm = BuildViewModel();
-        var fetch = new FakeFetch(NewerBuildPayload);
-        var service = BuildService(vm, fetch, MakeSettingsPath(), currentBuild: "42");
+        var fetch = new FakeFetch(NewerReleasePayload);
+        var service = BuildService(vm, fetch, MakeSettingsPath(), currentVersion: "1.0.0");
 
         await service.CheckAsync();
 
         Assert.True(vm.UpdateAvailable);
         Assert.True(vm.ShowUpdateBanner);
-        Assert.Contains("99", vm.UpdateBannerText);
-        Assert.Contains("42", vm.UpdateBannerText);
+        Assert.Contains("v1.2.0", vm.UpdateBannerText);
+        Assert.Contains("v1.0.0", vm.UpdateBannerText);
     }
 
     [Fact]
     public async Task CheckAsync_Disabled_DoesNotFetch()
     {
         var vm = BuildViewModel();
-        var fetch = new FakeFetch(NewerBuildPayload);
-        // Numeric build, so this exercises the !Enabled early-out and not the dev-build guard.
-        var service = BuildService(vm, fetch, MakeSettingsPath(), currentBuild: "42");
+        var fetch = new FakeFetch(NewerReleasePayload);
+        // Release version, so this exercises the !Enabled early-out and not the dev-build guard.
+        var service = BuildService(vm, fetch, MakeSettingsPath(), currentVersion: "1.0.0");
         service.Enabled = false;
 
         await service.CheckAsync();
@@ -133,9 +169,9 @@ public sealed class UpdateCheckServiceTests
     public async Task CheckAsync_DevBuild_DoesNotFetch()
     {
         var vm = BuildViewModel();
-        var fetch = new FakeFetch(NewerBuildPayload);
-        // Pinned "dev" (never the ambient stamp): proves the guard precedes the fetch entirely.
-        var service = BuildService(vm, fetch, MakeSettingsPath(), currentBuild: "dev");
+        var fetch = new FakeFetch(NewerReleasePayload);
+        // Pinned "1.0.0-dev" (never the ambient stamp): proves the guard precedes the fetch entirely.
+        var service = BuildService(vm, fetch, MakeSettingsPath(), currentVersion: "1.0.0-dev");
 
         await service.CheckAsync();
 
@@ -148,7 +184,7 @@ public sealed class UpdateCheckServiceTests
     {
         var vm = BuildViewModel();
         var fetch = new FakeFetch(_ => throw new InvalidOperationException("offline"));
-        var service = BuildService(vm, fetch, MakeSettingsPath(), currentBuild: "42");
+        var service = BuildService(vm, fetch, MakeSettingsPath(), currentVersion: "1.0.0");
 
         // D5: any fetch failure is swallowed by the service itself — an escaped exception here
         // fails the test directly, which is exactly the "does not throw" assertion.
@@ -158,12 +194,15 @@ public sealed class UpdateCheckServiceTests
         Assert.False(vm.UpdateAvailable);
     }
 
-    [Fact]
-    public async Task CheckAsync_UnparseableTag_DoesNotNotify()
+    [Theory]
+    [InlineData("{\"tag_name\":\"build-164\"}")]
+    [InlineData("{\"tag_name\":\"v2.0.0-beta.1\"}")]
+    [InlineData("{\"tag_name\":\"v1.0\"}")]
+    public async Task CheckAsync_UnparseableOrPrereleaseTag_DoesNotNotify(string payload)
     {
         var vm = BuildViewModel();
-        var fetch = new FakeFetch("{\"tag_name\":\"v1.0\"}");
-        var service = BuildService(vm, fetch, MakeSettingsPath(), currentBuild: "42");
+        var fetch = new FakeFetch(payload);
+        var service = BuildService(vm, fetch, MakeSettingsPath(), currentVersion: "1.0.0");
 
         await service.CheckAsync();
 
@@ -184,14 +223,14 @@ public sealed class UpdateCheckServiceTests
             Interlocked.Increment(ref calls);
             entered.SetResult();
             await release.Task;
-            return NewerBuildPayload;
+            return NewerReleasePayload;
         }
 
         var service = new UpdateCheckService(vm, new NullLoggerService(), enqueue: a => a(), fetch: Gated,
             settingsPath: MakeSettingsPath())
         {
             Enabled = true,
-            CurrentBuildNumber = "42",
+            CurrentVersion = "1.0.0",
         };
 
         var first = service.CheckAsync();
@@ -214,10 +253,10 @@ public sealed class UpdateCheckServiceTests
         var vm = BuildViewModel();
         Action? queued = null;
         var service = new UpdateCheckService(vm, new NullLoggerService(), enqueue: action => queued = action,
-            fetch: _ => Task.FromResult<string?>(NewerBuildPayload), settingsPath: MakeSettingsPath())
+            fetch: _ => Task.FromResult<string?>(NewerReleasePayload), settingsPath: MakeSettingsPath())
         {
             Enabled = true,
-            CurrentBuildNumber = "42",
+            CurrentVersion = "1.0.0",
         };
 
         await service.CheckAsync();
@@ -233,8 +272,8 @@ public sealed class UpdateCheckServiceTests
     public void Start_MissingOrDisabledKey_DoesNotFetch()
     {
         var vm = BuildViewModel();
-        var fetch = new FakeFetch(NewerBuildPayload);
-        var service = BuildService(vm, fetch, MakeSettingsPath(), currentBuild: "42");
+        var fetch = new FakeFetch(NewerReleasePayload);
+        var service = BuildService(vm, fetch, MakeSettingsPath(), currentVersion: "1.0.0");
         service.InitialDelay = TimeSpan.Zero;
 
         service.Start(); // no INI file in the temp dir -> absent key -> disabled
@@ -255,8 +294,8 @@ public sealed class UpdateCheckServiceTests
             File.WriteAllText(settingsPath, "[App]\r\nCheckForUpdates=true\r\n");
 
             var vm = BuildViewModel();
-            var fetch = new FakeFetch(NewerBuildPayload);
-            var service = BuildService(vm, fetch, settingsPath, currentBuild: "42");
+            var fetch = new FakeFetch(NewerReleasePayload);
+            var service = BuildService(vm, fetch, settingsPath, currentVersion: "1.0.0");
             service.InitialDelay = TimeSpan.Zero;
 
             service.Start();
@@ -279,7 +318,7 @@ public sealed class UpdateCheckServiceTests
     public void DismissUpdateBanner_HidesBannerWithoutClearingAvailability()
     {
         var vm = BuildViewModel();
-        vm.NotifyUpdateAvailable(99, 42);
+        vm.NotifyUpdateAvailable("1.2.0", "1.0.0");
 
         Assert.True(vm.UpdateAvailable);
         Assert.True(vm.ShowUpdateBanner);
@@ -289,10 +328,10 @@ public sealed class UpdateCheckServiceTests
         Assert.True(vm.UpdateAvailable);
         Assert.False(vm.ShowUpdateBanner);
 
-        // ACCEPTANCE (D7): dismissal is session-sticky. A second notify that finds another build
+        // ACCEPTANCE (D7): dismissal is session-sticky. A second notify that finds another version
         // must NOT re-show the banner — NotifyUpdateAvailable never resets UpdateBannerDismissed;
         // only a process restart clears it.
-        vm.NotifyUpdateAvailable(100, 42);
+        vm.NotifyUpdateAvailable("1.3.0", "1.0.0");
         Assert.True(vm.UpdateAvailable);
         Assert.True(vm.UpdateBannerDismissed);
         Assert.False(vm.ShowUpdateBanner);
@@ -305,11 +344,11 @@ public sealed class UpdateCheckServiceTests
             new FakeDisplayService(), new RecordingColorControlService());
 
     private static UpdateCheckService BuildService(MainViewModel vm, FakeFetch fetch, string settingsPath,
-        string currentBuild)
+        string currentVersion)
         => new(vm, new NullLoggerService(), enqueue: a => a(), fetch: fetch.Invoke, settingsPath: settingsPath)
         {
             Enabled = true,
-            CurrentBuildNumber = currentBuild,
+            CurrentVersion = currentVersion,
         };
 
     // A settings path in a temp dir that is NEVER created: IniDocument.Load no-ops on a missing

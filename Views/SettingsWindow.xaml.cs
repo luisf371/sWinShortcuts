@@ -36,9 +36,7 @@ public partial class SettingsWindow : Window
     public SettingsWindow(IStartupService startupService, ILoggerService loggerService, IInputHookService inputHookService)
     {
         InitializeComponent();
-        BuildLabel.Text = BuildInfo.Date.Length == 0
-            ? $"Build {BuildInfo.Number}"
-            : $"Build {BuildInfo.Number} — {BuildInfo.Date}";
+        BuildLabel.Text = BuildInfo.DisplayLabel;
         _startupService = startupService;
         _inputHookService = inputHookService;
         _logger = loggerService;

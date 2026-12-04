@@ -10,9 +10,10 @@ using sWinShortcuts.ViewModels;
 
 namespace sWinShortcuts.Services;
 
-// Optional GitHub update check: compares this build's CI run number (BuildInfo.Number, which IS
-// the "build-N" release tag) against the latest published GitHub release. The only network client
-// in the app; every failure path is silent (log only — offline, rate-limited, malformed, "dev").
+// Optional GitHub update check: compares this build's semantic version (BuildInfo.Version, which
+// matches the "vX.Y.Z" release tag) against the latest published GitHub release. The only network
+// client in the app; every failure path is silent (log only — offline, rate-limited, malformed,
+// or "-dev" builds).
 //
 // Dispatch contract (same as RapidFireStatusService): the fetch runs on the thread pool and the
 // result is applied to MainViewModel ONLY through _enqueue (Dispatcher.BeginInvoke in production,
@@ -37,10 +38,10 @@ public sealed class UpdateCheckService
     // Test seams. InitialDelay is the post-Show() grace before the first startup check.
     internal TimeSpan InitialDelay { get; set; } = TimeSpan.FromSeconds(5);
 
-    // Ambient BuildInfo.Number is "dev" locally but NUMERIC in the CI test host (ci.yml builds the
-    // test project with -p:BuildNumber=<run number>, and the global property propagates to the app
-    // project) — so every test MUST pin this explicitly; no test may rely on the ambient stamp.
-    internal string CurrentBuildNumber { get; set; } = BuildInfo.Number;
+    // Ambient BuildInfo.Version is "X.Y.Z-dev" locally and in most CI runs, but "X.Y.Z" in a ci.yml
+    // release run (-p:IsReleaseBuild=true propagates from Tests.csproj to the referenced app project) — so
+    // every test MUST pin this explicitly; no test may rely on the ambient stamp.
+    internal string CurrentVersion { get; set; } = BuildInfo.Version;
 
     public bool Enabled { get => _enabled; set => _enabled = value; }
 
@@ -109,10 +110,10 @@ public sealed class UpdateCheckService
             return;
         }
 
-        // D1: an unnumbered ("dev") build NEVER phones home — return BEFORE the single-flight gate
+        // D1: a dev or non-release build NEVER phones home — return BEFORE the single-flight gate
         // and the fetch (zero network calls), not fetch-then-discard. Parsed once here and reused
         // by the notify closure below.
-        int? current = ParseCurrent(CurrentBuildNumber);
+        Version? current = ParseCurrent(CurrentVersion);
         if (current is null)
         {
             return;
@@ -131,18 +132,19 @@ public sealed class UpdateCheckService
                 json = await (_fetch ?? FetchLatestJsonAsync)(cts.Token).ConfigureAwait(false);
             }
 
-            var latest = ParseBuildNumber(ParseLatestTag(json ?? string.Empty));
-            if (!ShouldNotify(latest, CurrentBuildNumber))
+            Version? latest = ParseReleaseTag(ParseLatestTag(json ?? string.Empty));
+            if (!ShouldNotify(latest, CurrentVersion))
             {
                 return;
             }
 
-            int latestValue = latest!.Value;
+            string latestText = latest!.ToString(3);
+            string currentText = current.ToString(3);
             _enqueue(() =>
             {
                 if (Enabled)
                 {
-                    _viewModel.NotifyUpdateAvailable(latestValue, current.Value);
+                    _viewModel.NotifyUpdateAvailable(latestText, currentText);
                 }
             });
         }
@@ -168,7 +170,7 @@ public sealed class UpdateCheckService
 
         using var request = new HttpRequestMessage(HttpMethod.Get, GitHubUrls.LatestReleaseApiUrl);
         // GitHub requires a User-Agent on every API request.
-        request.Headers.UserAgent.ParseAdd($"sWinShortcuts/{CurrentBuildNumber} (+{GitHubUrls.LatestReleasePageUrl})");
+        request.Headers.UserAgent.ParseAdd($"sWinShortcuts/{CurrentVersion} (+{GitHubUrls.LatestReleasePageUrl})");
         request.Headers.Accept.ParseAdd("application/vnd.github+json");
         using var response = await _client.SendAsync(request, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();   // 3xx also throws: redirects are disabled (host pin)
@@ -195,26 +197,27 @@ public sealed class UpdateCheckService
         }
     }
 
-    // ---- pure, unit-tested core (InvariantCulture int parsing only — no culture-sensitive keys) ----
+    // ---- pure, unit-tested core (InvariantCulture strict SemVer parsing only) ----
 
-    /// <summary>"42" -> 42; "dev"/junk -> null. Pure digits only (no sign, no whitespace).</summary>
-    internal static int? ParseCurrent(string? buildNumber)
-        => int.TryParse(buildNumber, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : null;
+    /// <summary>"1.2.3" -> Version(1, 2, 3); "1.2.3-dev"/junk -> null. Strict 3-part MAJOR.MINOR.PATCH.</summary>
+    internal static Version? ParseCurrent(string? version)
+        => version is null ? null : ParseStrictSemVer(version.AsSpan().Trim());
 
-    /// <summary>"build-42" -> 42 (OrdinalIgnoreCase prefix, trailing int); anything else -> null.</summary>
-    internal static int? ParseBuildNumber(string? tagName)
+    /// <summary>"v1.2.3" -> Version(1, 2, 3) (OrdinalIgnoreCase 'v' prefix); prereleases/other formats -> null.</summary>
+    internal static Version? ParseReleaseTag(string? tagName)
     {
         if (tagName is null)
         {
             return null;
         }
 
-        var trimmed = tagName.Trim();
-        const string Prefix = "build-";
-        return trimmed.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)
-            && int.TryParse(trimmed[Prefix.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var value)
-            ? value
-            : null;
+        ReadOnlySpan<char> trimmed = tagName.AsSpan().Trim();
+        if (trimmed.Length < 2 || (trimmed[0] != 'v' && trimmed[0] != 'V'))
+        {
+            return null;
+        }
+
+        return ParseStrictSemVer(trimmed[1..]);
     }
 
     /// <summary>Root "tag_name" string of a GitHub releases/latest payload; malformed/missing -> null.</summary>
@@ -234,8 +237,54 @@ public sealed class UpdateCheckService
         }
     }
 
-    internal static bool ShouldNotify(int? latestBuild, string currentBuildNumber)
-        => latestBuild is > 0
-            && int.TryParse(currentBuildNumber, NumberStyles.None, CultureInfo.InvariantCulture, out var current)
-            && latestBuild.Value > current;
+    internal static bool ShouldNotify(Version? latestVersion, string? currentVersion)
+    {
+        if (latestVersion is null)
+        {
+            return false;
+        }
+
+        Version? current = ParseCurrent(currentVersion);
+        return current is not null && latestVersion > current;
+    }
+
+    private static Version? ParseStrictSemVer(ReadOnlySpan<char> text)
+    {
+        int firstDot = text.IndexOf('.');
+        if (firstDot <= 0)
+        {
+            return null;
+        }
+
+        ReadOnlySpan<char> rest = text[(firstDot + 1)..];
+        int secondDot = rest.IndexOf('.');
+        if (secondDot <= 0)
+        {
+            return null;
+        }
+
+        ReadOnlySpan<char> majorSpan = text[..firstDot];
+        ReadOnlySpan<char> minorSpan = rest[..secondDot];
+        ReadOnlySpan<char> patchSpan = rest[(secondDot + 1)..];
+
+        if (!TryParseSemVerPart(majorSpan, out int major)
+            || !TryParseSemVerPart(minorSpan, out int minor)
+            || !TryParseSemVerPart(patchSpan, out int patch))
+        {
+            return null;
+        }
+
+        return new Version(major, minor, patch);
+    }
+
+    private static bool TryParseSemVerPart(ReadOnlySpan<char> part, out int value)
+    {
+        value = 0;
+        if (part.IsEmpty || (part.Length > 1 && part[0] == '0'))
+        {
+            return false;
+        }
+
+        return int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out value);
+    }
 }

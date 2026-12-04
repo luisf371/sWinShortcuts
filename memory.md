@@ -2,7 +2,7 @@
 
 ### 2026-08-26
 - `UpdateCheckService` is the only network client. It queries the GitHub latest-release endpoint with redirects disabled; release URLs live in `Utilities/GitHubUrls.cs`.
-- Update checks are opt-in. Only a literal `true` in `[App] CheckForUpdates` enables them. Service tests must set `CurrentBuildNumber`, because CI build numbers are numeric.
+- Update checks are opt-in. Only a literal `true` in `[App] CheckForUpdates` enables them. Service tests must pin `CurrentVersion`, because release builds drop `-dev`.
 
 ### 2026-08-30
 - Anti-AFK and Auto-Run serialize each posted tap through `TryBeginAntiAfkTap` and `EndAntiAfkTap`. Always release that latch in `finally`.
@@ -136,7 +136,7 @@
 - Layered windows pass clicks through pixels with zero alpha. The measure ruler uses a `#01000000` background to catch them. https://learn.microsoft.com/windows/win32/winmsg/window-features
 - `ContextMenuItemStyle` has no `PART_Popup`, so any submenu needs its own template.
 - `MainWindow.ExitCoreAsync` closes the window in its `finally`, so any check that can cancel Exit must return before that `try`.
-- `CHANGELOG.md` uses dated headings and CI `build-N` release tags, not semantic versions. The csproj has no version, so there is nothing to bump.
+- `sWinShortcuts.csproj` `<Version>` owns the pending semantic version, matched by `## [X.Y.Z] - Unreleased` in `CHANGELOG.md`. A push to `main` publishes `vX.Y.Z` once that heading is dated and the release does not exist.
 - Configuration supports only the current format. Legacy `Color.ini`, `RightMouse`, and old Caps readers were removed on purpose. Do not restore them without a migration decision.
 - `IniDocument.Save` tries `File.Replace` first and falls back to `File.Move` with overwrite on `UnauthorizedAccessException`. Keep its temp-file cleanup on failure.
 - `InputHookService` serializes owner selection and publication under `_profileLock`. `InputExecutor` takes only `_enqueueLock`, so never take a feature lock on its worker.

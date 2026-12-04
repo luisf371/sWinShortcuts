@@ -1,8 +1,7 @@
 # F-022: Windows CI gate — Release build + full test run + dependency advisory scans on every
-# push/PR to main. Documented follow-ups (see IMPLEMENTATION_PLAN.md): pin actions by commit SHA;
-# add `--locked-mode` restore once F-019a commits packages.lock.json; enforce (fail on) the vulnerable
-# scan once the production graph regresses; add signing/SBOM/provenance when a release channel is
-# defined. F-019b (xUnit v3) is now in place, clearing the previously-flagged test-only High advisories.
+# push/PR to main. A push to main also publishes GitHub Release vX.Y.Z when CHANGELOG.md has a
+# dated "## [X.Y.Z] - YYYY-MM-DD" heading for the csproj <Version> and that release does not exist
+# yet. Any other push to main keeps its executable as a workflow artifact only.
 name: CI
 
 on:
@@ -17,9 +16,50 @@ permissions:
 jobs:
   build-test:
     runs-on: windows-latest
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # Decides before the build, because IsReleaseBuild changes the compiled version metadata.
+      - name: Plan release
+        id: plan
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          IS_MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [xml]$csproj = Get-Content -Raw -LiteralPath 'sWinShortcuts.csproj'
+          $versionNodes = @($csproj.SelectNodes('/Project/PropertyGroup/Version') | Where-Object { -not [string]::IsNullOrWhiteSpace($_.InnerText) })
+          if ($versionNodes.Count -ne 1) { throw "Expected one <Version> in sWinShortcuts.csproj, found $($versionNodes.Count)." }
+          $version = $versionNodes[0].InnerText.Trim()
+          if ($version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw "<Version> '$version' is not MAJOR.MINOR.PATCH." }
+
+          $release = 'false'
+          $lines = @(Get-Content -LiteralPath 'CHANGELOG.md')
+          $heading = $lines | Select-String -Pattern "^## \[$([regex]::Escape($version))\] - \d{4}-\d{2}-\d{2}$" | Select-Object -First 1
+          if ($env:IS_MAIN_PUSH -eq 'true' -and $heading) {
+            gh release view "v$version" *> $null
+            if ($LASTEXITCODE -ne 0) {
+              $release = 'true'
+              # LineNumber is 1-based, so it indexes the first line after the heading.
+              $body = for ($i = $heading.LineNumber; $i -lt $lines.Count -and $lines[$i] -notmatch '^## '; $i++) { $lines[$i] }
+              $notes = (($body -join "`n") -replace '\s*-{3}\s*$', '').Trim()
+              if (-not $notes) { throw "CHANGELOG.md section '$($heading.Line)' has no entries." }
+              New-Item -ItemType Directory -Force -Path 'publish' | Out-Null
+              [System.IO.File]::WriteAllText('publish/release-notes.md', "$notes`n`n---`n`nRequires .NET 10 Desktop Runtime (x64).`n")
+            }
+          }
+
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "release=$release" >> $env:GITHUB_OUTPUT
+          Write-Host "Version $version, publish release: $release"
+          # gh release view sets a non-zero exit code when the release is missing; that is not a failure.
+          exit 0
 
       # Resolve the SDK from global.json so the pin has exactly one source of truth. A hardcoded
       # version here can drift from the pin, and `dotnet` would then hard-fail on an SDK-not-found
@@ -36,7 +76,7 @@ jobs:
         run: >
           dotnet build Tests/Tests.csproj -c Release -r win-x64 --no-restore
           -p:SelfContained=false -p:PublishSingleFile=true
-          -p:BuildNumber=${{ github.run_number }}
+          -p:IsReleaseBuild=${{ steps.plan.outputs.release }}
 
       - name: Test (Release)
         run: dotnet test Tests/Tests.csproj -c Release -r win-x64 --no-build
@@ -56,52 +96,68 @@ jobs:
           dotnet publish sWinShortcuts.csproj -c Release -r win-x64 --self-contained false
           --no-build -p:PublishSingleFile=true
           -p:DebugType=None -p:DebugSymbols=false -o publish
-          -p:BuildNumber=${{ github.run_number }}
+          -p:IsReleaseBuild=${{ steps.plan.outputs.release }}
 
-      # Validates single-file codegen produced a non-trivial executable. The full GUI launch smoke
+      # Validates single-file codegen and embedded version metadata. The full GUI launch smoke
       # test (notably the SDK 10.0.202 folder-name-sensitive startup regression) cannot run headlessly
       # in CI and is performed locally from a path containing spaces before each release.
       - name: Verify single-file publish output
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          RELEASE: ${{ steps.plan.outputs.release }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $exe = "publish/sWinShortcuts.exe"
           if (-not (Test-Path $exe)) { throw "Expected publish output not found: $exe" }
+
           $len = (Get-Item $exe).Length
           if ($len -lt 1MB) { throw "Single-file exe unexpectedly small ($len bytes)" }
-          Write-Host "Single-file exe OK: $len bytes"
 
-      - name: Preserve release executable
+          $info = (Get-Item $exe).VersionInfo
+          $expectedFileVersion = "$env:VERSION.0"
+          $expectedProductVersion = if ($env:RELEASE -eq 'true') { $env:VERSION } else { "$env:VERSION-dev" }
+          if ($info.FileVersion -ne $expectedFileVersion) {
+            throw "Expected FileVersion '$expectedFileVersion', got '$($info.FileVersion)'."
+          }
+          if ($info.ProductVersion -ne $expectedProductVersion) {
+            throw "Expected ProductVersion '$expectedProductVersion', got '$($info.ProductVersion)'."
+          }
+
+          Write-Host "Single-file exe OK: $len bytes, FileVersion=$($info.FileVersion), ProductVersion=$($info.ProductVersion)"
+
+      - name: Upload executable
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
-          name: release-executable
-          path: publish/sWinShortcuts.exe
+          name: sWinShortcuts
+          path: |
+            publish/sWinShortcuts.exe
+            publish/release-notes.md
           if-no-files-found: error
-          retention-days: 1
 
   release:
     needs: build-test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: needs.build-test.outputs.release == 'true'
     permissions:
       contents: write
     runs-on: windows-latest
     steps:
-      - name: Download release executable
+      - name: Download executable
         uses: actions/download-artifact@v5
         with:
-          name: release-executable
+          name: sWinShortcuts
           path: publish
 
       - name: Create GitHub Release
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          $tag = "build-${{ github.run_number }}"
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag publish/sWinShortcuts.exe --clobber
-          } else {
-            gh release create $tag publish/sWinShortcuts.exe --target "${{ github.sha }}" --title "sWinShortcuts build ${{ github.run_number }}" --notes "Requires .NET 10 Desktop Runtime (x64)."
-          }
+          TAG: v${{ needs.build-test.outputs.version }}
+          SHA: ${{ github.sha }}
+        run: >
+          gh release create $env:TAG publish/sWinShortcuts.exe
+          --target $env:SHA --title "sWinShortcuts $env:TAG"
+          --notes-file publish/release-notes.md

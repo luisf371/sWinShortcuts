@@ -2,24 +2,40 @@ using System.Reflection;
 
 namespace sWinShortcuts.Utilities;
 
-// Reads back the build stamp baked in at compile time: the csproj generates an
-// [assembly: AssemblyMetadata("BuildNumber", ...)] attribute from the BuildNumber MSBuild property
-// (GenerateAssemblyInfo is disabled in this project, so the SDK's own attribute pipeline doesn't
-// run). CI passes the workflow run number — the same number that forms the "build-N" GitHub
-// Release tag — so the Settings footer label matches the release the exe came from.
+// Reads back the version stamp baked in at compile time: sWinShortcuts.csproj emits
+// AssemblyInformationalVersionAttribute ("X.Y.Z" for release builds, "X.Y.Z-dev" for local/CI
+// builds) and a dev-only BuildDate metadata attribute.
 internal static class BuildInfo
 {
-    private const string DevelopmentBuildNumber = "dev";
+    private const string FallbackVersion = "0.0.0-dev";
 
-    public static string Number { get; } = Load("BuildNumber", DevelopmentBuildNumber);
+    public static string Version { get; } = LoadInformationalVersion();
 
-    // Dev-only compile timestamp; the csproj only emits the BuildDate attribute for "dev" builds.
-    // The runtime gate here is the second layer: a numbered build never exposes a date even if a
-    // BuildDate attribute ever leaked into its binary, keeping the CI label at exactly "Build N".
+    public static bool IsDevBuild { get; } = IsDevelopmentVersion(Version);
+
+    // Dev-only compile timestamp; the csproj only emits BuildDate when IsReleaseBuild != true.
+    // The runtime gate here is the second layer: a release build never exposes a date even if a
+    // BuildDate attribute ever leaked into its binary, keeping the release label at "vX.Y.Z".
     public static string Date { get; } =
-        Number == DevelopmentBuildNumber ? Load("BuildDate", string.Empty) : string.Empty;
+        IsDevBuild ? LoadMetadata("BuildDate", string.Empty) : string.Empty;
 
-    private static string Load(string key, string fallback)
+    public static string DisplayLabel => Date.Length == 0
+        ? $"v{Version}"
+        : $"v{Version} — {Date}";
+
+    internal static bool IsDevelopmentVersion(string? version)
+        => string.IsNullOrWhiteSpace(version) || version.Contains('-', StringComparison.Ordinal);
+
+    private static string LoadInformationalVersion()
+    {
+        var attribute = typeof(BuildInfo).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>();
+
+        var value = attribute?.InformationalVersion;
+        return string.IsNullOrWhiteSpace(value) ? FallbackVersion : value.Trim();
+    }
+
+    private static string LoadMetadata(string key, string fallback)
     {
         var attribute = typeof(BuildInfo).Assembly
             .GetCustomAttributes<AssemblyMetadataAttribute>()

@@ -1,10 +1,10 @@
 # Changelog
 
-All notable changes, new features, improvements, and bug fixes for **sWinShortcuts** are documented here. Changes are grouped chronologically by release date and build milestone in plain English.
+All notable changes, new features, improvements, and bug fixes for **sWinShortcuts** are documented here. Changes are grouped chronologically by version and release date in plain English.
 
 ---
 
-## Unreleased
+## [1.0.0] - 2026-12-04
 
 ### Added
 - **Hotkey combinations**: the hotkeys in **Settings**, under **Hotkeys**, accept a combination such as **LCtrl+F8** as well as a single key.
@@ -13,6 +13,10 @@ All notable changes, new features, improvements, and bug fixes for **sWinShortcu
   - Hotkeys can share a key. With **F8** and **LCtrl+F8** assigned, pressing **LCtrl+F8** fires only the hotkey with more modifiers.
   - A macro on the same key keeps working unless it uses all of the hotkey's modifiers, such as **F8** or **LShift+F8** when the hotkey is **LCtrl+F8**.
   - The modifiers are saved as `[App] ColorToggleModifiers`, `RapidFireToggleModifiers` and `CrosshairOffsetToggleModifiers`, with right-hand sides in the matching `RightModifiers` keys such as `ColorToggleRightModifiers`. Older builds ignore them and use the key alone.
+
+### Changed & Improved
+- **Version numbering and update checks**: releases now use version numbers such as `v1.0.0` instead of `Build N` in **Settings**, the update banner, and Windows file properties.
+  - If you are on Build 164 or earlier, the built-in update check will not detect `v1.0.0`. Download `v1.0.0` once from the Releases page to resume automatic update checks.
 
 ### Fixed
 - **Auto-Run**: pressing the Auto-Run shortcut while you hold W to take control now keeps Auto-Run on, and it resumes when you let go of W.
