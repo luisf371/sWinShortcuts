@@ -28,6 +28,11 @@ public sealed class WindowsInputSender : IInputSender
     }
 
     public bool SendKey(Key key, bool isKeyDown, bool macroRelease = false, Func<bool>? canSend = null)
+        => SendKey(key, isKeyDown, macroRelease && !isKeyDown ? NativeMethods.INPUT_MACRO_RELEASE : IntPtr.Zero, canSend);
+
+    public bool RetryKeyUp(Key key) => SendKey(key, false, NativeMethods.INPUT_RETRY_RELEASE, canSend: null);
+
+    private bool SendKey(Key key, bool isKeyDown, IntPtr extraInfo, Func<bool>? canSend)
     {
         var virtualKey = KeyInteropUtilities.ToVirtualKey(key);
         if (virtualKey == 0)
@@ -49,7 +54,7 @@ public sealed class WindowsInputSender : IInputSender
             flags |= NativeMethods.KeyEventFlags.KEYEVENTF_EXTENDEDKEY;
         }
 
-        var input = CreateKeyboardInput((ushort)virtualKey, scanCode, flags, macroRelease && !isKeyDown);
+        var input = CreateKeyboardInput((ushort)virtualKey, scanCode, flags, extraInfo);
         return (!isKeyDown || canSend?.Invoke() != false) &&
             SendInputLogged([input], SendInputKind.KeyEvent, key, isKeyDown);
     }
@@ -230,9 +235,6 @@ public sealed class WindowsInputSender : IInputSender
         }
     }
 
-    internal static bool IsPhysicalPointOnMonitor(int x, int y) =>
-        GetPhysicalMonitorBounds().Any(bounds => bounds.Contains(x, y));
-
     private static uint SendNativeInput(NativeMethods.INPUT[] inputs) =>
         NativeMethods.SendInput((uint)inputs.Length, inputs, InputStructSize);
 
@@ -303,7 +305,7 @@ public sealed class WindowsInputSender : IInputSender
         ushort virtualKey,
         ushort scanCode,
         NativeMethods.KeyEventFlags flags,
-        bool macroRelease = false)
+        IntPtr extraInfo = default)
     {
         return new NativeMethods.INPUT
         {
@@ -316,7 +318,7 @@ public sealed class WindowsInputSender : IInputSender
                     wScan = scanCode,
                     dwFlags = flags,
                     time = 0,
-                    dwExtraInfo = macroRelease ? NativeMethods.INPUT_MACRO_RELEASE : NativeMethods.INPUT_IGNORE
+                    dwExtraInfo = extraInfo == IntPtr.Zero ? NativeMethods.INPUT_IGNORE : extraInfo
                 }
             }
         };

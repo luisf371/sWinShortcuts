@@ -219,6 +219,10 @@ public sealed class KeyCaptureBoxTests : IDisposable
             box.BeginCapture();
             Assert.Equal(1, source.BeginCount);
             Assert.False(box.UsesHookCapture);
+            // Clear any chord keys WPF saw held when the simulated capture began.
+            box.HandleFallbackKey(Key.LeftCtrl, isDown: false);
+            box.HandleFallbackKey(Key.LeftAlt, isDown: false);
+            box.HandleFallbackKey(Key.E, isDown: false);
             box.HandleFallbackKey(Key.LeftCtrl, isDown: true);
             box.HandleFallbackKey(Key.LeftAlt, isDown: true);
             box.HandleFallbackKey(Key.E, isDown: true);

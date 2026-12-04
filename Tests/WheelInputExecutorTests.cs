@@ -10,6 +10,47 @@ namespace Tests;
 
 public sealed class WheelInputExecutorTests
 {
+    [Fact]
+    public async Task WheelTap_IdleRelease_RetriesWithoutAnotherCommand()
+    {
+        var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        var sender = new ScriptedSender((_, down) =>
+        {
+            if (down) return true;
+            if (++attempts == 1) return false;
+            recovered.TrySetResult();
+            return true;
+        });
+        using var executor = new InputExecutor(RunningRuntime(), sender, new NullLoggerService(),
+            clock: () => 0, keyState: _ => false);
+        executor.Start();
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.True(executor.Enqueue(Wheel() with { Completion = completion }));
+        Assert.False(await completion.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+
+        await recovered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(new[] { (Key.A, true), (Key.A, false), (Key.A, false) }, sender.Transitions);
+        Assert.Equal(Key.A, Assert.Single(sender.RetriedKeys));
+    }
+
+    [Fact]
+    public async Task WheelTap_ReleaseKeepsFailing_WaitsBetweenIdleRetries()
+    {
+        var sender = new ScriptedSender((_, down) => down);
+        using var executor = new InputExecutor(RunningRuntime(), sender, new NullLoggerService(),
+            clock: () => 0, keyState: _ => false);
+        executor.Start();
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.True(executor.Enqueue(Wheel() with { Completion = completion }));
+        Assert.False(await completion.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+
+        var elapsed = Stopwatch.StartNew();
+        await Task.Delay(300);
+        // Each failed retry writes a debug-log line, so a refused release must not retry every 50 ms.
+        Assert.InRange(sender.RetriedKeys.Count, 0, (int)elapsed.Elapsed.TotalSeconds + 1);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -39,7 +80,7 @@ public sealed class WheelInputExecutorTests
     }
 
     [Fact]
-    public async Task WheelTap_PersistentReleaseFailure_RetryIsBoundedAndTargetStaysBusy()
+    public async Task WheelTap_PersistentReleaseFailure_RetriesWithoutAnotherPress()
     {
         var sender = new ScriptedSender((_, down) => down);
         using var executor = new InputExecutor(RunningRuntime(), sender, new NullLoggerService(),
@@ -50,7 +91,7 @@ public sealed class WheelInputExecutorTests
         await Fence(executor);
         Assert.True(executor.StopAndDrain());
         Assert.Single(sender.Transitions, item => item.IsDown);
-        Assert.InRange(sender.Transitions.Count(item => !item.IsDown), 2, 5);
+        Assert.Contains(Key.A, sender.RetriedKeys);
     }
 
     [Fact]
@@ -216,7 +257,7 @@ public sealed class WheelInputExecutorTests
         Assert.True(executor.Enqueue(Wheel()));
         await Fence(executor);
         Assert.Single(sender.Transitions, item => item.IsDown);
-        Assert.InRange(sender.Transitions.Count(item => !item.IsDown), 1, 3);
+        Assert.Contains(Key.A, sender.RetriedKeys);
 
         rejectUp = false;
         Assert.True(executor.Enqueue(new InputCommand(Key.A, IsDown: false)));
@@ -409,6 +450,13 @@ public sealed class WheelInputExecutorTests
     private sealed class ScriptedSender(Func<Key, bool, bool> send) : IInputSender
     {
         internal ConcurrentQueue<(Key Key, bool IsDown)> Transitions { get; } = new();
+        internal ConcurrentQueue<Key> RetriedKeys { get; } = new();
+
+        public bool RetryKeyUp(Key key)
+        {
+            RetriedKeys.Enqueue(key);
+            return SendKey(key, isKeyDown: false);
+        }
 
         public bool SendKey(Key key, bool isKeyDown, bool macroRelease = false, Func<bool>? canSend = null)
         {

@@ -12,6 +12,8 @@ public interface IInputSender
 {
     bool SendKey(Key key, bool isKeyDown, bool macroRelease = false, Func<bool>? canSend = null);
 
+    bool RetryKeyUp(Key key) => SendKey(key, isKeyDown: false);
+
     bool SendMouseButton(Models.MouseButton button, bool isDown, bool macroRelease = false, Func<bool>? canSend = null);
 
     bool MoveMouseTo(int physicalX, int physicalY, Func<bool>? canSend = null);

@@ -143,6 +143,23 @@ public sealed class MacroCoordinateTests
         Assert.Equal(NativeMethods.INPUT_MACRO_RELEASE, inputs[1].U.ki.dwExtraInfo);
     }
 
+    [Fact]
+    public void RetryKeyUp_IdleRelease_UsesDistinctKeyboardTag()
+    {
+        var inputs = new List<NativeMethods.INPUT>();
+        var sender = Create(inputs, () => []);
+
+        Assert.True(sender.RetryKeyUp(Key.RightCtrl));
+
+        var release = Assert.Single(inputs).U.ki;
+        Assert.Equal((ushort)0xA3, release.wVk);
+        Assert.Equal(NativeMethods.KeyEventFlags.KEYEVENTF_EXTENDEDKEY |
+            NativeMethods.KeyEventFlags.KEYEVENTF_KEYUP, release.dwFlags);
+        Assert.Equal(NativeMethods.INPUT_RETRY_RELEASE, release.dwExtraInfo);
+        Assert.NotEqual(NativeMethods.INPUT_MACRO_RELEASE, release.dwExtraInfo);
+        Assert.NotEqual(NativeMethods.INPUT_IGNORE, release.dwExtraInfo);
+    }
+
     private static WindowsInputSender Create(List<NativeMethods.INPUT> inputs, Func<Rectangle[]> monitors) =>
         new(new NullLoggerService(), sent =>
         {

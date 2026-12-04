@@ -52,7 +52,7 @@ public static class InputTriggerSerializer
             return InputTrigger.FromKey(key);
         }
 
-        if (kind.Equals("Mouse", StringComparison.OrdinalIgnoreCase) &&
+        if (kind.Equals("Mouse", StringComparison.OrdinalIgnoreCase) && !payload.Contains(',') &&
             Enum.TryParse<MouseButton>(payload, true, out var button) &&
             Enum.IsDefined(button))
         {

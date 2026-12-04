@@ -44,9 +44,13 @@ public sealed class InputHookService : IInputHookService
             return false;
         }
 
-        // Snapshot the keys already held (async state, off the hot path) so their auto-repeat can't make the gate
-        // own, and then swallow, an up whose down Windows already saw.
-        _keyCapture.Begin(sink, Stopwatch.GetTimestamp(), _isPhysicalKeyDown);
+        // A DOWN swallowed by a remap can be missing from Windows' state. Its UP still belongs to the remap.
+        _keyCapture.Begin(sink, Stopwatch.GetTimestamp(), vk =>
+        {
+            var state = _macroPhysical.KeyState(vk);
+            return (MacroPhysicalState.WasDown(state) && MacroPhysicalState.WasSuppressed(state)) ||
+                   _isPhysicalKeyDown(vk);
+        });
         return true;
     }
 
@@ -1022,7 +1026,8 @@ public sealed class InputHookService : IInputHookService
         }
 
         var oldHandle = _keyboardHookHandle;
-        NativeMethods.UnhookWindowsHookEx(oldHandle); // ignore result: handle may already be dead
+        // If the old hook was lost, the new hook cannot know which of its presses were released.
+        if (!NativeMethods.UnhookWindowsHookEx(oldHandle)) _macroPhysical.ClearForwardedKeyState();
         _keyboardHookHandle = newHandle;
         LogDebug("WARNING: Watchdog re-installed a silently-removed keyboard hook");
 
@@ -1480,10 +1485,10 @@ public sealed class InputHookService : IInputHookService
         // P8: any invocation proves the hook alive; must be the FIRST statement, before every guard.
         Volatile.Write(ref _lastKeyboardEventTick, Stopwatch.GetTimestamp());
 
-        // During retirement retain only macro pairing/physical takeover tracking. The regular
-        // feature chain stays fail-open during replacement; tagged releases still need protection.
+        // A hook still installed during retirement must arbitrate tagged releases even with features paused.
         var featuresActive = !_keyboardReplacementInProgress && !_runtime.IsDisposed && _runtime.IsRunning;
-        if (nCode < 0 || (!featuresActive && !_macros.IsBusy && !_macroPhysical.HasTakeovers))
+        if (nCode < 0 || (!featuresActive && !_macros.IsBusy && !_macroPhysical.HasTakeovers &&
+                          _keyboardHookHandle == IntPtr.Zero))
         {
             return NativeMethods.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
         }
@@ -1507,33 +1512,40 @@ public sealed class InputHookService : IInputHookService
 
         // Windows counts this app's own Alt holds (hold-breath, macros, mappings) as held; the gesture latch
         // records them so a re-baseline never mistakes one for a physical Alt press.
-        if (data.vkCode is 0xA4 or 0xA5 && (data.flags & NativeMethods.KbdLlFlags.LLKHF_INJECTED) != 0 &&
-            (data.dwExtraInfo == NativeMethods.INPUT_IGNORE || data.dwExtraInfo == NativeMethods.INPUT_MACRO_RELEASE))
+        var injected = (data.flags & NativeMethods.KbdLlFlags.LLKHF_INJECTED) != 0;
+        bool isKeyDown = message is NativeMethods.WM_KEYDOWN or NativeMethods.WM_SYSKEYDOWN;
+        bool isKeyUp = message is NativeMethods.WM_KEYUP or NativeMethods.WM_SYSKEYUP;
+        int vkCode = (int)data.vkCode;
+        // Enter and the navigation keys share their virtual-key codes with the keypad.
+        var extendedForRetry = (data.flags & NativeMethods.KbdLlFlags.LLKHF_EXTENDED) != 0 &&
+            vkCode is NativeMethods.VK_RETURN or NativeMethods.VK_INSERT or NativeMethods.VK_DELETE or
+                (>= NativeMethods.VK_PRIOR and <= NativeMethods.VK_DOWN);
+        if (data.vkCode is 0xA4 or 0xA5 && injected &&
+            (data.dwExtraInfo == NativeMethods.INPUT_IGNORE || data.dwExtraInfo == NativeMethods.INPUT_MACRO_RELEASE ||
+             data.dwExtraInfo == NativeMethods.INPUT_RETRY_RELEASE))
         {
-            _gestures.ObserveInjectedAlt((int)data.vkCode, message is NativeMethods.WM_KEYDOWN or NativeMethods.WM_SYSKEYDOWN);
+            _gestures.ObserveInjectedAlt(vkCode, isKeyDown);
         }
 
-        // Only a genuinely injected UP may carry our macro-release tag; a tag alone must never swallow a release.
-        if (data.dwExtraInfo == NativeMethods.INPUT_MACRO_RELEASE &&
-            (data.flags & NativeMethods.KbdLlFlags.LLKHF_INJECTED) != 0 &&
-            message is NativeMethods.WM_KEYUP or NativeMethods.WM_SYSKEYUP &&
-            _macroPhysical.HasPhysicalKeyTakeover((int)data.vkCode)) return (IntPtr)1;
+        // The hook sees a forwarded physical DOWN even if it arrived after a worker submitted the retry.
+        if (injected && isKeyUp &&
+            ((data.dwExtraInfo == NativeMethods.INPUT_MACRO_RELEASE && _macroPhysical.HasPhysicalKeyTakeover(vkCode)) ||
+             (data.dwExtraInfo == NativeMethods.INPUT_RETRY_RELEASE &&
+              _macroPhysical.HasForwardedKeyDown(vkCode, extendedForRetry))))
+        {
+            return (IntPtr)1;
+        }
 
         // Ignore injected events from our own SendInput calls
-        if ((data.flags & NativeMethods.KbdLlFlags.LLKHF_INJECTED) != 0 ||
-            data.dwExtraInfo == NativeMethods.INPUT_IGNORE)
+        if (injected || data.dwExtraInfo == NativeMethods.INPUT_IGNORE)
         {
             return NativeMethods.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
         }
 
-        bool isKeyDown = message is NativeMethods.WM_KEYDOWN or NativeMethods.WM_SYSKEYDOWN;
-        bool isKeyUp = message is NativeMethods.WM_KEYUP or NativeMethods.WM_SYSKEYUP;
-        int vkCode = (int)data.vkCode;
+        // A hardware UP ends protection even when Assign or a feature consumes it.
+        if (isKeyUp) _macroPhysical.ClearForwardedKeyDown(vkCode, extendedForRetry);
 
-        // Keybind capture: physical keys go only to the Assign UI (features, toggles and shell shortcuts don't
-        // fire). Injected output was filtered above, so the app's own synthetic input keeps flowing. During a
-        // watchdog hook replacement the early return above skips this, so a capture fails open for that window.
-        if (_keyCapture.IsActive && _keyCapture.TryHandle(vkCode, isKeyDown, isKeyUp, Stopwatch.GetTimestamp()))
+        if (featuresActive && _keyCapture.IsActive && _keyCapture.TryHandle(vkCode, isKeyDown, isKeyUp, Stopwatch.GetTimestamp()))
         {
             return (IntPtr)1;
         }
@@ -1542,14 +1554,19 @@ public sealed class InputHookService : IInputHookService
         {
             _winKeyBlocker.ObserveUnfiltered(vkCode, isKeyDown, isKeyUp);
             CompletePendingMacroRecovery();
-            var consume = (uint)vkCode < 256 &&
-                _macros.HandleKey(vkCode, isKeyDown, _macroPhysical.KeyState(vkCode), allowActivation: false) == true;
-            return consume ? (IntPtr)1 : NativeMethods.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+            if ((uint)vkCode < 256 &&
+                _macros.HandleKey(vkCode, isKeyDown, _macroPhysical.KeyState(vkCode), allowActivation: false) == true)
+                return (IntPtr)1;
+        }
+        else if (DispatchDecodedKeyboardEvent(vkCode, isKeyDown, isKeyUp, data.scanCode, (uint)data.flags, data.time))
+        {
+            return (IntPtr)1;
         }
 
-        return DispatchDecodedKeyboardEvent(vkCode, isKeyDown, isKeyUp, data.scanCode, (uint)data.flags, data.time)
-            ? (IntPtr)1
-            : NativeMethods.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+        var result = NativeMethods.CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
+        if (isKeyDown && result == IntPtr.Zero && !KeyChordAccumulator.IsMomentaryKey(vkCode))
+            _macroPhysical.MarkForwardedKeyDown(vkCode, extendedForRetry);
+        return result;
     }
 
     // Hook-thread-only dispatcher. Native callbacks do liveness, replacement, running, message and
@@ -1945,6 +1962,7 @@ public sealed class InputHookService : IInputHookService
     {
         // A stuck capture must never keep swallowing the keyboard across a boundary.
         _keyCapture.End();
+        if (!preservePhysicalPairing) _macroPhysical.ClearForwardedKeyState();
         _gestures.InvalidateWheel();
         var rapidFireArmCleared = preserveRapidFireArm
             ? CancelRapidFirePressAndKeepArm()

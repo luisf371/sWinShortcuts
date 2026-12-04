@@ -311,9 +311,7 @@ public sealed class SettingsViewModel(ILoggerService loggerService, IInputHookSe
         }
     }
 
-    // F-016: the startup checkbox state loads async off the dispatcher (schtasks GetState). Until it loads,
-    // the startup controls AND Save are disabled so a premature Save can't apply/delete a startup task from
-    // unknown state. While a save runs, the same controls are disabled so their values can't change mid-apply.
+    // Startup controls need a known Windows state and stay disabled during a save.
     public bool IsStartupLoaded
     {
         get => _isStartupLoaded;
@@ -325,7 +323,6 @@ public sealed class SettingsViewModel(ILoggerService loggerService, IInputHookSe
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(CanEditStartup));
                 OnPropertyChanged(nameof(CanChooseAdmin));
-                OnPropertyChanged(nameof(CanSave));
             }
         }
     }
@@ -351,7 +348,7 @@ public sealed class SettingsViewModel(ILoggerService loggerService, IInputHookSe
 
     public bool CanEditSettings => IsIniLoaded && !IsSaving;
 
-    public bool CanSave => IsIniLoaded && IsStartupLoaded && !IsSaving;
+    public bool CanSave => CanEditSettings;
 
     public bool CanChooseAdmin => IsStartupLoaded && !IsSaving && StartWithWindows && IsRunningAsAdmin;
 

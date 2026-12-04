@@ -511,7 +511,7 @@ public sealed class SettingsViewModelTests
 
         Assert.Null(error);
         Assert.True(vm.IsIniLoaded);
-        Assert.False(vm.CanSave);
+        Assert.True(vm.CanSave);
         Assert.False(logger.IsEnabled);
         Assert.True(hook.HookWatchdogEnabled);
         Assert.Equal(advancedMode, hook.AdvancedModeEnabled);
@@ -572,11 +572,11 @@ public sealed class SettingsViewModelTests
     [InlineData(false, false, true, false)]
     [InlineData(false, true, false, false)]
     [InlineData(false, true, true, false)]
-    [InlineData(true, false, false, false)]
+    [InlineData(true, false, false, true)]
     [InlineData(true, false, true, false)]
     [InlineData(true, true, false, true)]
     [InlineData(true, true, true, false)]
-    public void CanSave_RequiresIniAndStartupReadiness_AndNoSaveInFlight(
+    public void CanSave_RequiresIniReadiness_AndNoSaveInFlight(
         bool iniLoaded, bool startupLoaded, bool saving, bool expected)
     {
         var vm = new SettingsViewModel(new NullLoggerService(), new FakeInputHookService());

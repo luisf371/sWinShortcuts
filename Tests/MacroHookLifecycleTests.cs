@@ -1,10 +1,13 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Input;
+using Microsoft.Win32;
 using sWinShortcuts.Interop;
 using sWinShortcuts.Models;
 using sWinShortcuts.Services;
 using sWinShortcuts.Services.Input;
+using sWinShortcuts.Utilities;
 using Tests.Fakes;
 using Xunit;
 using MouseButton = sWinShortcuts.Models.MouseButton;
@@ -13,6 +16,118 @@ namespace Tests;
 
 public sealed class MacroHookLifecycleTests
 {
+    [Theory]
+    [InlineData("running")]
+    [InlineData("replacement")]
+    [InlineData("stopped")]
+    [InlineData("disposed")]
+    public void KeyboardCallback_IdleRelease_OnlyForwardedPhysicalDownBlocksRetry(string boundary)
+    {
+        using var fixture = new CallbackFixture();
+        fixture.MarkKeyboardInstalled();
+        var retryTag = NativeMethods.INPUT_RETRY_RELEASE;
+        fixture.Physical.Seed(vk => vk == 0x41);
+        Assert.Equal(IntPtr.Zero, fixture.Keyboard(NativeMethods.WM_KEYUP, injected: true, extraInfo: retryTag));
+
+        Assert.Equal(IntPtr.Zero, fixture.Keyboard(NativeMethods.WM_KEYDOWN));
+        fixture.SetBoundary(boundary, mouse: false);
+        Assert.Equal((IntPtr)1, fixture.Keyboard(NativeMethods.WM_KEYUP, injected: true, extraInfo: retryTag));
+        Assert.Equal(IntPtr.Zero, fixture.Keyboard(NativeMethods.WM_KEYUP));
+        Assert.Equal(IntPtr.Zero, fixture.Keyboard(NativeMethods.WM_KEYUP, injected: true, extraInfo: retryTag));
+
+        Assert.Equal(IntPtr.Zero, fixture.Keyboard(NativeMethods.WM_KEYDOWN));
+        Assert.Equal((IntPtr)1, fixture.Keyboard(NativeMethods.WM_KEYUP, injected: true, extraInfo: retryTag));
+        Assert.Equal(IntPtr.Zero, fixture.Keyboard(NativeMethods.WM_KEYUP));
+    }
+
+    [Fact]
+    public void KeyboardCallback_IdleRelease_PhysicalUpConsumedByCaptureClearsProtection()
+    {
+        using var fixture = new CallbackFixture();
+        var retryTag = NativeMethods.INPUT_RETRY_RELEASE;
+        Assert.Equal(IntPtr.Zero, fixture.Keyboard(NativeMethods.WM_KEYDOWN));
+        fixture.BeginCaptureWithoutPreheldKeys();
+        Assert.Equal((IntPtr)1, fixture.Keyboard(NativeMethods.WM_KEYDOWN));
+        Assert.Equal((IntPtr)1, fixture.Keyboard(NativeMethods.WM_KEYUP));
+
+        Assert.Equal(IntPtr.Zero, fixture.Keyboard(NativeMethods.WM_KEYUP, injected: true, extraInfo: retryTag));
+    }
+
+    [Theory]
+    [InlineData(Key.Enter, 0x1Cu, false)]
+    [InlineData(Key.Enter, 0x1Cu, true)]
+    [InlineData(Key.PageUp, 0x49u, false)]
+    [InlineData(Key.Down, 0x50u, true)]
+    [InlineData(Key.Insert, 0x52u, false)]
+    [InlineData(Key.Delete, 0x53u, true)]
+    public void KeyboardCallback_IdleRelease_SharedKeyCodeKeepsVariantsSeparate(Key key, uint scanCode, bool firstIsExtended)
+    {
+        using var fixture = new CallbackFixture();
+        var virtualKey = (uint)KeyInteropUtilities.ToVirtualKey(key);
+        IntPtr Send(int message, bool extended, bool retry = false) => fixture.Keyboard(
+            message, injected: retry, extraInfo: retry ? NativeMethods.INPUT_RETRY_RELEASE : null,
+            virtualKey: virtualKey, scanCode: scanCode, extended: extended);
+
+        Assert.Equal(IntPtr.Zero, Send(NativeMethods.WM_KEYDOWN, firstIsExtended));
+        Assert.Equal(IntPtr.Zero, Send(NativeMethods.WM_KEYUP, !firstIsExtended, retry: true));
+        Assert.Equal(IntPtr.Zero, Send(NativeMethods.WM_KEYDOWN, !firstIsExtended));
+        Assert.Equal(IntPtr.Zero, Send(NativeMethods.WM_KEYUP, firstIsExtended));
+        Assert.Equal(IntPtr.Zero, Send(NativeMethods.WM_KEYUP, firstIsExtended, retry: true));
+        Assert.Equal((IntPtr)1, Send(NativeMethods.WM_KEYUP, !firstIsExtended, retry: true));
+    }
+
+    [Theory]
+    [InlineData(Key.LWin, true)]
+    [InlineData(Key.RWin, true)]
+    [InlineData(Key.NumLock, false)]
+    [InlineData(Key.VolumeUp, true)]
+    public void KeyboardCallback_IdleRelease_UniqueKeyCodeProtectsPhysicalPress(Key key, bool hardwareExtended)
+    {
+        using var fixture = new CallbackFixture();
+        NativeMethods.INPUT packet = default;
+        var sender = new WindowsInputSender(new NullLoggerService(), inputs =>
+        {
+            packet = Assert.Single(inputs);
+            return 1;
+        }, () => []);
+        Assert.True(sender.RetryKeyUp(key));
+        var release = packet.U.ki;
+        IntPtr Retry() => fixture.Keyboard(NativeMethods.WM_KEYUP, injected: true,
+            extraInfo: release.dwExtraInfo, virtualKey: release.wVk, scanCode: release.wScan,
+            extended: (release.dwFlags & NativeMethods.KeyEventFlags.KEYEVENTF_EXTENDEDKEY) != 0);
+
+        Assert.Equal(IntPtr.Zero, fixture.Keyboard(NativeMethods.WM_KEYDOWN, virtualKey: release.wVk,
+            scanCode: release.wScan, extended: hardwareExtended));
+        Assert.Equal((IntPtr)1, Retry());
+        Assert.Equal(IntPtr.Zero, fixture.Keyboard(NativeMethods.WM_KEYUP, virtualKey: release.wVk,
+            scanCode: release.wScan, extended: hardwareExtended));
+        Assert.Equal(IntPtr.Zero, Retry());
+    }
+
+    [Fact]
+    public void KeyboardCallback_IdleRelease_PausePressDoesNotBlockRetry()
+    {
+        using var fixture = new CallbackFixture();
+        const uint pause = 0x13;
+        Assert.Equal(IntPtr.Zero, fixture.Keyboard(NativeMethods.WM_KEYDOWN, virtualKey: pause, scanCode: 0x45));
+        Assert.Equal(IntPtr.Zero, fixture.Keyboard(NativeMethods.WM_KEYUP, injected: true,
+            extraInfo: NativeMethods.INPUT_RETRY_RELEASE, virtualKey: pause, scanCode: 0x45));
+    }
+
+    [Fact]
+    public void KeyboardCallback_IdleRelease_DesktopSwitchDiscardsOldPhysicalPress()
+    {
+        using var fixture = new CallbackFixture();
+        Assert.Equal(IntPtr.Zero, fixture.Keyboard(NativeMethods.WM_KEYDOWN));
+        var switchSession = typeof(InputHookService).GetMethod("OnSessionSwitch", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        switchSession.Invoke(fixture.Service, [null, new SessionSwitchEventArgs(SessionSwitchReason.SessionLock)]);
+
+        // The physical release went to the lock screen. Only an injected hold remains in Windows' snapshot.
+        fixture.Physical.Seed(vk => vk == 0x41);
+        Assert.Equal(IntPtr.Zero, fixture.Keyboard(NativeMethods.WM_KEYUP, injected: true,
+            extraInfo: NativeMethods.INPUT_RETRY_RELEASE));
+    }
+
     [Theory]
     [InlineData("replacement")]
     [InlineData("stopped")]
@@ -252,14 +367,22 @@ public sealed class MacroHookLifecycleTests
             if (boundary == "disposed") Assert.True(_runtime.TryBeginDispose());
         }
 
-        internal IntPtr Keyboard(int message, bool injected = false, bool macroRelease = false) =>
+        internal void BeginCaptureWithoutPreheldKeys() =>
+            Get<KeyCaptureGate>("_keyCapture").Begin(new CaptureSink(), Stopwatch.GetTimestamp());
+
+        internal void MarkKeyboardInstalled() => Field("_keyboardHookHandle").SetValue(Service, (IntPtr)1);
+
+        internal IntPtr Keyboard(int message, bool injected = false, bool macroRelease = false, IntPtr? extraInfo = null,
+            uint virtualKey = 0x41, uint scanCode = 0x1E, bool extended = false) =>
             WithPayload(new NativeMethods.KBDLLHOOKSTRUCT
             {
-                vkCode = 0x41,
-                scanCode = 0x1E,
+                vkCode = virtualKey,
+                scanCode = scanCode,
                 flags = (injected ? NativeMethods.KbdLlFlags.LLKHF_INJECTED : 0) |
+                    (extended ? NativeMethods.KbdLlFlags.LLKHF_EXTENDED : 0) |
                     (message == NativeMethods.WM_KEYUP ? NativeMethods.KbdLlFlags.LLKHF_UP : 0),
-                dwExtraInfo = macroRelease ? NativeMethods.INPUT_MACRO_RELEASE : injected ? NativeMethods.INPUT_IGNORE : IntPtr.Zero
+                dwExtraInfo = extraInfo ?? (macroRelease ? NativeMethods.INPUT_MACRO_RELEASE :
+                    injected ? NativeMethods.INPUT_IGNORE : IntPtr.Zero)
             }, pointer => Invoke(false, 0, message, pointer));
 
         internal IntPtr Mouse(bool isDown, bool injected = false, bool macroRelease = false)
@@ -293,6 +416,7 @@ public sealed class MacroHookLifecycleTests
             // Only lifecycle flags were published above; restore them before real fixture disposal.
             Sender.KeyResult = null;
             Sender.MouseResult = null;
+            Field("_keyboardHookHandle").SetValue(Service, IntPtr.Zero);
             Field("_keyboardReplacementInProgress").SetValue(Service, false);
             Field("_mouseReplacementInProgress").SetValue(Service, false);
             typeof(InputRuntimeState).GetField("_disposed", PRIVATE_INSTANCE)!.SetValue(_runtime, 0);
@@ -302,6 +426,12 @@ public sealed class MacroHookLifecycleTests
 
         private T Get<T>(string field) => (T)Field(field).GetValue(Service)!;
         private static FieldInfo Field(string name) => typeof(InputHookService).GetField(name, PRIVATE_INSTANCE)!;
+
+        private sealed class CaptureSink : IKeyCaptureSink
+        {
+            public bool HasStarted => true;
+            public KeyCaptureStatus OnKey(int virtualKey, bool isDown) => KeyCaptureStatus.Pending;
+        }
 
         private static IntPtr WithPayload<T>(T value, Func<IntPtr, IntPtr> invoke) where T : struct
         {

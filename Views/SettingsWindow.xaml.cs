@@ -28,8 +28,6 @@ public partial class SettingsWindow : Window
     private Key _baselineRapidFireToggleKey;
     private Key _baselineCrosshairOffsetToggleKey;
     private bool _baselineAdvancedMode;
-    private bool _baselineStartWithWindows;
-    private bool _baselineStartAsAdmin;
     private bool _baselineVmStartWithWindows;
     private bool _baselineVmStartAsAdmin;
     private bool _applied;
@@ -96,16 +94,12 @@ public partial class SettingsWindow : Window
 
             _vm.StartWithWindows = state.StartWithWindows;
             _vm.StartAsAdmin = state.StartAsAdmin;
-            // F-016 (codex #3): remember the OS startup baseline so a Save whose INI persist fails can be
-            // reverted, and so the dialog can never leave the OS startup state changed on a non-committed close.
-            _baselineStartWithWindows = state.StartWithWindows;
-            _baselineStartAsAdmin = state.StartAsAdmin;
             // Capture the POST-COERCION VM values (a non-admin session hard-coerces StartAsAdmin to
             // false): this is exactly what an untouched dialog presents at Save time, so comparing
             // against it lets Save skip the schtasks apply entirely when startup was not edited.
             _baselineVmStartWithWindows = _vm.StartWithWindows;
             _baselineVmStartAsAdmin = _vm.StartAsAdmin;
-            _vm.IsStartupLoaded = true; // enables the startup checkboxes + Save now that the OS state is known
+            _vm.IsStartupLoaded = true;
         }
         catch (Exception ex)
         {
@@ -117,11 +111,8 @@ public partial class SettingsWindow : Window
                 return;
             }
 
-            // F-016: surface the failure rather than treating the false/false defaults as authoritative.
-            // Startup controls + Save stay disabled (IsStartupLoaded == false) so we can't delete/replace a
-            // task from unknown state; the user can Cancel and reopen to retry.
             System.Windows.MessageBox.Show(this,
-                "Could not read the current startup settings. Startup options are unavailable; close and reopen Settings to try again.",
+                $"Could not read the current startup settings: {ex.Message}\n\nYou can save other settings. Close and reopen Settings to retry startup options.",
                 "Settings",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
@@ -131,8 +122,6 @@ public partial class SettingsWindow : Window
     private static IniDocument CaptureIniState(SettingsViewModel vm)
     {
         var ini = new IniDocument();
-        ini.SetValue("App", "StartWithWindows", vm.StartWithWindows ? "true" : "false");
-        ini.SetValue("App", "StartAsAdmin", vm.StartAsAdmin ? "true" : "false");
         ini.SetValue("App", "StartMinimized", vm.StartMinimized ? "true" : "false");
         ini.SetValue("App", "EnableDebugLogging", vm.EnableDebugLogging ? "true" : "false");
         ini.SetValue("App", "HookWatchdog", vm.HookWatchdogEnabled ? "true" : "false");
@@ -146,8 +135,8 @@ public partial class SettingsWindow : Window
         return ini;
     }
 
-    internal static async Task<string?> SaveIniAsync(string settingsPath, IniDocument snapshot,
-        IStartupService startupService, bool restoreStartup, bool baselineStartup, bool baselineAdmin)
+    internal static async Task<(string? SaveError, string? StartupWarning)> SaveSettingsAsync(
+        string settingsPath, IniDocument snapshot, IStartupService startupService, StartupState? requestedStartup)
     {
         try
         {
@@ -158,31 +147,25 @@ public partial class SettingsWindow : Window
                     document.SetValue("App", entry.Key, entry.Value);
                 }
             }).ConfigureAwait(false);
-            return null;
         }
         catch (Exception ex)
         {
-            var error = ex.Message;
-            if (restoreStartup)
-            {
-                try
-                {
-                    var restoration = await Task.Run(() =>
-                    {
-                        var restored = startupService.Apply(baselineStartup, baselineAdmin, out var restoreError);
-                        return (restored, restoreError);
-                    }).ConfigureAwait(false);
-                    if (!restoration.restored)
-                    {
-                        error += $"\n\nStartup restoration failed: {restoration.restoreError ?? "Unable to restore previous startup settings."}";
-                    }
-                }
-                catch (Exception restoreError)
-                {
-                    error += $"\n\nStartup restoration failed: {restoreError.Message}";
-                }
-            }
-            return error;
+            return (ex.Message, null);
+        }
+
+        if (requestedStartup is null) return (null, null);
+
+        try
+        {
+            var warning = await Task.Run(() => startupService.Apply(
+                requestedStartup.StartWithWindows, requestedStartup.StartAsAdmin, out var error)
+                ? null
+                : error ?? "Unable to apply startup settings.").ConfigureAwait(false);
+            return (null, warning);
+        }
+        catch (Exception ex)
+        {
+            return (null, ex.Message);
         }
     }
 
@@ -194,74 +177,38 @@ public partial class SettingsWindow : Window
     // Scheduler while the dialog was open); Apply itself keeps the Run key and the scheduled task
     // mutually exclusive whenever a change IS applied.
     internal static bool ShouldApplyStartup(
+        bool startupLoaded,
         bool currentStartWithWindows,
         bool currentStartAsAdmin,
         bool baselineStartWithWindows,
         bool baselineStartAsAdmin) =>
-        currentStartWithWindows != baselineStartWithWindows ||
-        currentStartAsAdmin != baselineStartAsAdmin;
+        startupLoaded && (currentStartWithWindows != baselineStartWithWindows ||
+                          currentStartAsAdmin != baselineStartAsAdmin);
 
     private async void OnSaveClick(object sender, RoutedEventArgs e)
     {
         if (!_vm.CanSave)
         {
-            return; // Both loads must succeed, and a save must not already be in flight.
+            return;
         }
 
-        // Both INI settings and the OS startup state are known before anything can be persisted.
-        _vm.IsSaving = true; // Keep the captured settings stable throughout startup apply and INI save.
+        _vm.IsSaving = true;
         try
         {
-            // Snapshot the startup values on the dispatcher BEFORE going off-thread (codex #2); the controls
-            // are disabled for the duration, so they cannot change under us. Run the schtasks apply OFF the
-            // dispatcher so a multi-second scheduled-task operation can't stall the LL-hook thread.
             var startWithWindows = _vm.StartWithWindows;
             var startAsAdmin = _vm.StartAsAdmin;
-            var snapshot = CaptureIniState(_vm);
-
-            // Run the schtasks apply only when a startup option actually changed from what the dialog
-            // loaded (post-coercion baseline); an untouched save skips the multi-second schtasks
-            // round-trip entirely. See ShouldApplyStartup for the failure this skip removes.
-            var startupApplyRan = ShouldApplyStartup(
-                startWithWindows, startAsAdmin, _baselineVmStartWithWindows, _baselineVmStartAsAdmin);
-            var applied = true;
-            string? applyError = null;
-            if (startupApplyRan)
-            {
-                (applied, applyError) = await Task.Run(() =>
-                {
-                    var ok = _startupService.Apply(startWithWindows, startAsAdmin, out var err);
-                    return (ok, err);
-                });
-            }
-
-            if (_closed)
-            {
-                return; // the user cancelled/closed the dialog while the apply was running.
-            }
-
-            // The startup apply and the INI save are DECOUPLED. A non-admin run that has a leftover elevated
-            // (HIGHEST) startup task cannot remove it (schtasks Access Denied), so the apply fails — but that
-            // must NOT block saving the rest of the settings (debug logging, watchdog, advanced mode, color
-            // toggle, start-minimized). Surface the startup failure as a non-blocking warning AFTER the INI
-            // save, instead of hard-stopping before it. When neither startup option changed the apply is
-            // SKIPPED entirely, so this warning can only come from a change the user actually made.
-            string? startupWarning = startupApplyRan && !applied
-                ? applyError ?? "Unable to apply startup settings."
+            var requestedStartup = ShouldApplyStartup(
+                _vm.IsStartupLoaded, startWithWindows, startAsAdmin, _baselineVmStartWithWindows, _baselineVmStartAsAdmin)
+                ? new StartupState(startWithWindows, startAsAdmin)
                 : null;
+            var (saveError, startupWarning) = await SaveSettingsAsync(
+                _settingsPath, CaptureIniState(_vm), _startupService, requestedStartup);
 
-            var saveError = await SaveIniAsync(_settingsPath, snapshot, _startupService,
-                startupApplyRan && applied && (startWithWindows != _baselineStartWithWindows || startAsAdmin != _baselineStartAsAdmin),
-                _baselineStartWithWindows, _baselineStartAsAdmin);
+            if (_closed) return;
+
             if (saveError is not null)
             {
                 _logger.Log($"[Settings] Failed to save app settings: {saveError}");
-
-                if (_closed)
-                {
-                    return;
-                }
-
                 System.Windows.MessageBox.Show(this,
                     saveError,
                     "Settings",
@@ -272,12 +219,10 @@ public partial class SettingsWindow : Window
 
             _applied = true; // committed — OnClosing must not roll back the live services.
 
-            // If only the (admin-only) startup change failed, the INI settings still saved successfully.
-            // Warn the user that the startup option needs an elevated run, then close normally.
             if (startupWarning is not null)
             {
                 System.Windows.MessageBox.Show(this,
-                    startupWarning + "\n\nYour other settings were saved. To change startup options, run sWinShortcuts as administrator.",
+                    startupWarning + "\n\nYour other settings were saved.",
                     "Settings",
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning);
@@ -311,12 +256,7 @@ public partial class SettingsWindow : Window
 
         _closed = true; // an in-flight async Save/Load must not touch this window after it closes.
 
-        // F-016: any close that isn't a successful Save (Cancel/IsCancel, Esc, title-bar X, Alt+F4) must
-        // undo the live-applied service previews from this dialog session. Startup state needs NO rollback:
-        // it is read from the OS via GetState() (never from the write-only INI key), so an applied-but-
-        // unsaved startup change stays self-consistent — AND running schtasks on this hook-owning dispatcher
-        // thread could stall past LowLevelHooksTimeout and drop the LL hooks (codex CRITICAL: never run
-        // scheduled-task work on the UI thread).
+        // Closing before a successful save undoes the dialog's live previews.
         if (!_applied && _vm.IsIniLoaded)
         {
             RollBackLiveSettings();

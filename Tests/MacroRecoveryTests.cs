@@ -58,6 +58,21 @@ public sealed class MacroRecoveryTests
         Assert.False(physical.HasTakeovers);
     }
 
+    // A replaced hook can miss a release, and a stale press would keep blocking retried releases of that key.
+    [Fact]
+    public void Seed_ForwardedPress_KeptOnlyWhileWindowsReportsKeyDown()
+    {
+        var physical = new MacroPhysicalState();
+        physical.ObserveKey(0x41, true);
+        physical.MarkForwardedKeyDown(0x41, extended: false);
+
+        physical.Seed(vk => vk == 0x41);
+        Assert.True(physical.HasForwardedKeyDown(0x41, extended: false));
+
+        physical.Seed(_ => false);
+        Assert.False(physical.HasForwardedKeyDown(0x41, extended: false));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]

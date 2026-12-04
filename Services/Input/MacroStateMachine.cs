@@ -12,6 +12,8 @@ namespace sWinShortcuts.Services.Input;
 internal sealed class MacroPhysicalState : IMacroInputContext
 {
     private const int DOWN = 1, SUPPRESSED = 2, TAKEOVER = 4, ACTIVATION = 8, RECORDING_PASSTHROUGH = 16, PLAY_THROUGH = 32;
+    private const int FORWARDED_DOWN = 64, FORWARDED_EXTENDED_DOWN = 128;
+    private const int FORWARDED_DOWN_MASK = FORWARDED_DOWN | FORWARDED_EXTENDED_DOWN;
     // Sided VKs only: the hook never reports the generic 0x10-0x12.
     private static readonly int[] ModifierVirtualKeys = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C];
     // Alt and Win stay excluded: keys sent under a held Alt or Win become Windows shortcuts (Alt+Tab, Win+D).
@@ -39,6 +41,27 @@ internal sealed class MacroPhysicalState : IMacroInputContext
     public bool IsPhysicalKeyDown(int vk) => (uint)vk < 256 && (KeyState(vk) & (DOWN | ACTIVATION)) == DOWN;
     internal bool IsRawKeyDown(int vk) => (uint)vk < 256 && (KeyState(vk) & DOWN) != 0;
     internal int KeyState(int vk) => Volatile.Read(ref _keys[vk]);
+    internal bool HasForwardedKeyDown(int vk, bool extended) =>
+        (uint)vk < 256 && (KeyState(vk) & ForwardedDownBit(extended)) != 0;
+
+    internal void MarkForwardedKeyDown(int vk, bool extended)
+    {
+        if ((uint)vk < 256) Interlocked.Or(ref _keys[vk], ForwardedDownBit(extended));
+    }
+
+    internal void ClearForwardedKeyDown(int vk, bool extended)
+    {
+        if ((uint)vk < 256) Interlocked.And(ref _keys[vk], ~ForwardedDownBit(extended));
+    }
+
+    internal void ClearForwardedKeyState()
+    {
+        for (var vk = 0; vk < _keys.Length; vk++)
+            Interlocked.And(ref _keys[vk], ~FORWARDED_DOWN_MASK);
+    }
+
+    private static int ForwardedDownBit(bool extended) => extended ? FORWARDED_EXTENDED_DOWN : FORWARDED_DOWN;
+
     public bool IsPhysicalMouseButtonDown(MouseButton button) => (ButtonState(button) & (DOWN | ACTIVATION)) == DOWN;
     internal bool IsRawMouseButtonDown(MouseButton button) => (ButtonState(button) & DOWN) != 0;
     internal int ButtonState(MouseButton button) => Volatile.Read(ref _buttons[(int)button]);
@@ -91,7 +114,8 @@ internal sealed class MacroPhysicalState : IMacroInputContext
     internal int ObserveKey(int vk, bool down, bool activation = false)
     {
         var previous = Volatile.Read(ref _keys[vk]);
-        Volatile.Write(ref _keys[vk], down ? previous | DOWN | (activation ? ACTIVATION : 0) : 0);
+        // The keyboard callback already cleared the matching forwarded bit. The other key may still be held.
+        Volatile.Write(ref _keys[vk], down ? previous | DOWN | (activation ? ACTIVATION : 0) : previous & FORWARDED_DOWN_MASK);
         if (!down && WasTakeover(previous)) Interlocked.Decrement(ref _takeovers);
         if (down && !WasDown(previous)) Interlocked.Increment(ref _keyRevisions[vk]);
         return previous;
@@ -118,7 +142,7 @@ internal sealed class MacroPhysicalState : IMacroInputContext
         if (down && suppressed) Interlocked.Or(ref _buttons[(int)button], SUPPRESSED);
     }
 
-    // Hook thread, at a Start-on-press activation. A key's mark ends at its UP (ObserveKey writes 0); the session
+    // Hook thread, at a Start-on-press activation. A key's play-through mark ends at its UP. The session
     // flag ends with playback, so a later on-release session ignores marks left on keys still held.
     internal void BeginModifierPlayThrough()
     {
@@ -145,7 +169,7 @@ internal sealed class MacroPhysicalState : IMacroInputContext
             var previous = KeyState(vk);
             var down = vk is not (0x10 or 0x11 or 0x12) && unknownState(vk);
             Volatile.Write(ref _keys[vk], down
-                ? DOWN | (previous & (ACTIVATION | RECORDING_PASSTHROUGH | TAKEOVER)) : 0);
+                ? DOWN | (previous & (ACTIVATION | RECORDING_PASSTHROUGH | TAKEOVER | FORWARDED_DOWN_MASK)) : 0);
             if (!down && WasTakeover(previous)) Interlocked.Decrement(ref _takeovers);
         }
         // GetAsyncKeyState reports physical buttons; low-level mouse messages are logical.
@@ -169,7 +193,13 @@ internal sealed class MacroPhysicalState : IMacroInputContext
     {
         // Safe during cleanup: consumed pairs never reached the target application.
         for (var vk = 0; vk < _keys.Length; vk++)
-            if (WasActivation(KeyState(vk)) && !unknownState(vk)) ObserveKey(vk, false);
+        {
+            if (WasActivation(KeyState(vk)) && !unknownState(vk))
+            {
+                Interlocked.And(ref _keys[vk], ~FORWARDED_DOWN_MASK);
+                ObserveKey(vk, false);
+            }
+        }
         for (var i = 1; i < _buttons.Length; i++)
             if (WasActivation(Volatile.Read(ref _buttons[i])) && !unknownState(MouseVirtualKey(i, buttonsSwapped)))
                 ObserveButton((MouseButton)i, false);

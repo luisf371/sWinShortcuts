@@ -46,7 +46,7 @@
 - `CrosshairService.Stop` closes admission and publishes a hidden configuration. Overlay work stays `BeginInvoke`-only so app exit never blocks on the dispatcher.
 - Never bind `Slider.Minimum` or `Maximum` to `x:Static` int constants. The deferred template load crashes at startup; use XAML literals.
 - `Tests` is nested in the app project, whose default Page glob covers `Tests/**/*.xaml`. Link copied XAML fixtures as `*.xaml.testdata`.
-- Elevated startup tasks are named `sWinShortcuts_AutoStart_<SID>`. Adopt or delete the legacy shared name only after its principal resolves to the current SID.
+- Elevated startup uses `sWinShortcuts_AutoStart_<SID>`. The legacy principal must resolve to the current SID. `Password` and `InteractiveTokenOrPassword` need credentials for rollback. https://learn.microsoft.com/windows/win32/api/taskschd/ne-taskschd-task_logon_type
 - Settings skips unchanged startup options, so an existing task keeps its old policy until the user saves startup off, then on, elevated.
 - A solution `dotnet restore` that exited 1 with no diagnostics succeeded when rerun with `-m:1`.
 
@@ -85,14 +85,13 @@
 - Profile-off graying sits on each page's `StackPanel` with `IsEnabled="{Binding CanEditContent}"`. A `TabControl` presents selected content outside its `TabItem`.
 
 ### 2026-11-02
-- `GetAsyncKeyState` counts this app's injected keys while the hook skips them. `GestureChordStateMachine` tracks `_physicalAlt` separately from `_injectedAlt` for that reason.
+- `INPUT_RETRY_RELEASE` trusts forwarded presses until a stream break. Compare extended flags only for Enter and keypad navigation. `GetAsyncKeyState` includes injected Alt. https://learn.microsoft.com/windows/win32/inputdev/about-keyboard-input#extended-key-flag
 - `AdoptHeldAltFromWindows` must always bump the wheel epoch. `ServiceBoundary_InvalidatesQueuedWheelAndRemainder("rederive")` fails otherwise.
-- `RemapStateMachine.HandleCapsLock` has an open bug. It reads the Caps generation outside `_capsLock`, so a racing state release passes a suppressed Caps press to Windows.
-- Its log line is "Caps down passed through; input state was released during the press". Fix by re-reading generation and settings under `_capsLock`.
+- `HandleCapsLock` snapshots settings and generation under `_capsLock` so a profile switch cannot expose a globally disabled Caps press. Keep the enqueue generation check.
 - `NullLoggerService.Log` locks `Messages`, but cross-thread order is undefined. Assert that each line is present, not their sequence.
 
 ### 2026-11-04
-- `InputTriggerSerializer` and `KeySerializer` accept comma lists, because `Enum.TryParse` does not reject them. Only `IniExtensions.TryGetKey` and `TryGetEnum` reject commas.
+- `KeySerializer` and `InputTriggerSerializer` reject comma lists because `Enum.TryParse` can combine names into an unrelated value. Legacy `[AltMouseBindings]` keeps comma meaning on purpose.
 - Template tests parse XAML at runtime: rewrite namespaces to `;assembly=sWinShortcuts`, and find controls inside collapsed GroupBoxes with `LogicalTreeHelper`.
 - Never clean `bin\Release\net10.0-windows\win-x64\publish`. The user runs the app from that folder and keeps backup exes in it.
 - Never kill the app from a script. It may run elevated, and a hard kill skips its shutdown cleanup of colors and gamma.
@@ -127,7 +126,6 @@
 ### 2026-11-23
 - `[AutoRun] TriggerModifier` reads `Control+Alt` style values through `IniExtensions.GetModifierKeys` and writes them back with `SetModifierKeys` (`+` separated).
 - `KeyCaptureBox` is code-only. Template tests parse XAML at runtime, and a BAML `UserControl` with `StaticResource` would fail outside the app tree.
-- The key-capture gate runs in `KeyboardCallback` right after the injected-event filter and before the `!featuresActive` branch.
 - `KeyCaptureBox.CaptureSource` is a process static. Its tests run in the non-parallel `KeyCaptureBoxCollection` and reset it in `Dispose`.
 - WPF `ButtonBase` drops mouse capture before `OnClick`, so a `LostMouseCapture` cancel restarted the capture. While capturing, handle `PreviewMouseDown` over Assign and Clear.
 - Keybinds keep their modifier side and match it exactly. Older files without `TriggerRightModifiers` or `ShortcutRightModifiers` load as left-sided.

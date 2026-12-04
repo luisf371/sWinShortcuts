@@ -862,8 +862,7 @@ public sealed class IniProfileStore : IProfileStore
         // Blank values never get here: IniDocument drops them, so "Key:Q=" deletes the row and "Key:Q=|" keeps a draft.
         foreach (var (name, value) in document.GetSection("AltShortcutBindings"))
         {
-            // Commas are rejected first: Enum.TryParse ORs comma lists ("Mouse:Left, Right" would read as Middle).
-            var source = name.Contains(',') ? InputTrigger.None : InputTriggerSerializer.Deserialize(name);
+            var source = InputTriggerSerializer.Deserialize(name);
             if (source.Kind == InputTriggerKind.None || source.Key is Key.LeftAlt or Key.RightAlt)
             {
                 throw new FormatException($"[AltShortcutBindings] {name} is not a supported trigger.");

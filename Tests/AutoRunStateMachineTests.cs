@@ -282,6 +282,8 @@ public sealed class AutoRunStateMachineTests
         // loop's ForegroundIsTargetProcess the second, so initial resolution completed and the
         // loop is running.
         Assert.True(SpinWait.SpinUntil(() => transport.ForegroundCallCount >= 2, TimeSpan.FromSeconds(2)));
+        // The first post means movement started, so only target validation can notice the change below.
+        Assert.True(transport.PostEntered.Wait(TimeSpan.FromSeconds(2)));
 
         // Invalidate the RETAINED target's PID entry, not the foreground: BackgroundTargetValid
         // revalidates the retained HWND->PID and never consults the foreground, and background

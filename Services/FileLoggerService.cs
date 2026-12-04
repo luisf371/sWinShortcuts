@@ -94,7 +94,8 @@ public sealed class FileLoggerService : ILoggerService, IDisposable
                 if (buffer.Count > 0)
                 {
                     Directory.CreateDirectory(_rootDirectory);
-                    await File.AppendAllLinesAsync(_logPath, buffer, token).ConfigureAwait(false);
+                    // A canceled append can leave part of the batch on disk before the final drain.
+                    await File.AppendAllLinesAsync(_logPath, buffer).ConfigureAwait(false);
                     TrimToNewest();
                     buffer.Clear();
                 }
@@ -133,11 +134,17 @@ public sealed class FileLoggerService : ILoggerService, IDisposable
             if (buffer.Count == 0) return;
 
             Directory.CreateDirectory(_rootDirectory);
-            await File.AppendAllLinesAsync(_logPath, buffer).ConfigureAwait(false);
-            
-            while (_logQueue.TryTake(out var item))
+            using (var writer = File.AppendText(_logPath))
             {
-                File.AppendAllText(_logPath, item + Environment.NewLine);
+                foreach (var line in buffer)
+                {
+                    writer.WriteLine(line);
+                }
+
+                while (_logQueue.TryTake(out var item))
+                {
+                    writer.WriteLine(item);
+                }
             }
             TrimToNewest();
         }

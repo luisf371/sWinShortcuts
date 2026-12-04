@@ -112,7 +112,7 @@ public sealed class KeyChordAccumulator
         Result = default;
         foreach (var vk in preheldVks)
         {
-            if ((uint)vk < 256)
+            if ((uint)vk < 256 && !IsMomentaryKey(vk))
             {
                 _preheld[vk] = true;
             }

@@ -120,6 +120,8 @@ internal readonly record struct InputCommand(
 internal sealed class InputExecutor : IInputQueue, IDisposable
 {
     private const int DEFAULT_DRAIN_TIMEOUT_MS = 2000;
+    private const int DEFERRED_TAP_POLL_MS = 50;
+    private const int RELEASE_RETRY_INTERVAL_MS = 1000;
     private const int MAX_WHEEL_TAP_AGE_MS = 250;
     private const int WHEEL_KEY_UP_GAP_MS = 10;
     private const int DEFERRED_RELEASE_TAP_MAX_MS = 1000;
@@ -172,8 +174,6 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
     }
 
     internal bool IsWorkerAlive => _worker?.IsAlive == true;
-
-    internal bool IsStarted => _queue is not null;
 
     internal bool IsMacroSessionReserved(long token) => token != 0 && Volatile.Read(ref _macroReservationToken) == token;
 
@@ -364,12 +364,24 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
 
         try
         {
-            foreach (var command in queue.GetConsumingEnumerable())
+            while (!queue.IsCompleted)
             {
+                var received = queue.TryTake(out var command);
+                if (!received)
+                {
+                    // Windows can refuse a release for as long as the PC is locked, so only a deferred tap polls fast.
+                    var wait = _deferredReleaseTap.HasValue ? DEFERRED_TAP_POLL_MS
+                        : _pendingReleases.Any(key => key != Key.None) || _pendingMouseReleases.Contains(true)
+                            ? RELEASE_RETRY_INTERVAL_MS : Timeout.Infinite;
+                    received = queue.TryTake(out command, wait);
+                    if (!received && queue.IsCompleted) break;
+                }
+
                 try
                 {
                     RetryPendingReleases();
                     ProcessDeferredReleaseTap();
+                    if (!received) continue;
                     previousCommandSucceeded = Execute(
                         queue,
                         in command,
@@ -380,7 +392,7 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
                 }
                 catch (Exception ex)
                 {
-                    previousCommandSucceeded = false;
+                    if (received) previousCommandSucceeded = false;
                     command.Completion?.TrySetResult(false);
                     _logger.Log($"Input executor error: {ex.Message}");
                 }
@@ -615,8 +627,12 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
     private void LogPairedTap(in InputCommand command, string outcome) =>
         _logger.Log($"Input: paired {(command.RequireTapPairToken ? "release" : "press")} tap {command.Key} (pair {command.TapPairToken}) {outcome}");
 
-    private bool IsBusyForReleaseTap(Key key) =>
-        IsBusyForTap(key) || IsMacroKeyOwned(KeyInteropUtilities.ToVirtualKey(key));
+    private bool IsBusyForReleaseTap(Key key)
+    {
+        var virtualKey = KeyInteropUtilities.ToVirtualKey(key);
+        // Windows can still have a physical hold after a retry retires our pending release.
+        return IsBusyForTap(key) || IsMacroKeyOwned(virtualKey) || (virtualKey > 0 && _keyState(virtualKey));
+    }
 
     private void DeferReleaseTap(in InputCommand command)
     {
@@ -1102,6 +1118,7 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
         attempted = false;
         var virtualKey = KeyInteropUtilities.ToVirtualKey(key);
         var tracked = virtualKey > 0 && virtualKey < _keysDown.Length;
+        var retryRelease = false;
         if (tracked)
         {
             // All key paths, including unowned taps/sequences, cross this final arbitration point.
@@ -1120,6 +1137,8 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
             }
             if (!isKeyDown)
             {
+                // The hook arbitrates a non-macro retry against physical input in event order.
+                retryRelease = _pendingReleases[virtualKey] != Key.None && owner != InputHoldOwner.Macro;
                 // Retain the obligation even if the sender throws or the OS key-state query says UP.
                 _pendingReleases[virtualKey] = key;
                 _pendingReleaseOwners[virtualKey] = owner;
@@ -1136,8 +1155,10 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
             attempted = true;
             // A later native attempt supersedes rejection, including legacy failed-DOWN cleanup.
             if (tracked && isKeyDown) _rejectedHoldOwners[virtualKey] &= ~owner;
-            sent = _inputSender.SendKey(key, isKeyDown,
-                macroRelease: !isKeyDown && owner == InputHoldOwner.Macro, canSend: canSend);
+            sent = retryRelease
+                ? _inputSender.RetryKeyUp(key)
+                : _inputSender.SendKey(key, isKeyDown,
+                    macroRelease: !isKeyDown && owner == InputHoldOwner.Macro, canSend: canSend);
         }
         finally
         {
@@ -1164,7 +1185,6 @@ internal sealed class InputExecutor : IInputQueue, IDisposable
 
     private void RetryPendingReleases()
     {
-        // One attempt per pending key at each worker/lifecycle opportunity; no retry loop or timer.
         for (var virtualKey = 1; virtualKey < _pendingReleases.Length; virtualKey++)
         {
             var key = _pendingReleases[virtualKey];

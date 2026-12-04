@@ -9,6 +9,13 @@ All notable changes, new features, improvements, and bug fixes for **sWinShortcu
 ### Fixed
 - **Auto-Run**: pressing the Auto-Run shortcut while you hold W to take control now keeps Auto-Run on, and it resumes when you let go of W.
 - **Macro playback badge**: fixed cursor stutter and delayed key presses when **Show steps being played** is on.
+- **Caps Lock and key assignment**: a remapped key still releases while you use **Assign**, and globally disabled Caps Lock stays blocked during profile switches.
+  - **2x Normal** waits briefly for you to release its output key before sending the second tap.
+- **Key bindings**: hand-edited profiles now ignore comma-separated key and mouse button names.
+- **Debug log**: pending entries save faster when you exit after a burst of activity, and shutdown avoids duplicate entries.
+- **Start with Windows**: turning on **Start as administrator** works again, failed startup changes restore the previous configuration, and when startup status is unavailable, the warning says why and you can still save other preferences.
+  - Change startup tasks that require a password in Windows Task Scheduler.
+- **Input releases**: when Windows refuses a key release, the app retries while idle and keeps a physical press of the same key held.
 
 ---
 

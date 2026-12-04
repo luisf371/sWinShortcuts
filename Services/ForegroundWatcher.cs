@@ -14,7 +14,6 @@ public sealed class ForegroundWatcher(ILoggerService logger) : IForegroundWatche
     private readonly ILoggerService _logger = logger;
     private readonly object _lifecycleLock = new();
     private NativeMethods.WinEventDelegate? _callback;
-    private IntPtr _hookHandle;
     private IntPtr _lastWindow;
     private Thread? _hookThread;
     private Dispatcher? _hookDispatcher;
@@ -45,7 +44,6 @@ public sealed class ForegroundWatcher(ILoggerService logger) : IForegroundWatche
 
             _hookThread = null;
             _hookDispatcher = null;
-            _hookHandle = IntPtr.Zero;
             _lastWindow = IntPtr.Zero;
             _shutdownRequested = false;
 
@@ -150,7 +148,6 @@ public sealed class ForegroundWatcher(ILoggerService logger) : IForegroundWatche
             bool shutdownRequested;
             lock (_lifecycleLock)
             {
-                _hookHandle = hookHandle;
                 _hookDispatcher = dispatcher;
                 shutdownRequested = _shutdownRequested;
             }
@@ -188,7 +185,6 @@ public sealed class ForegroundWatcher(ILoggerService logger) : IForegroundWatche
             {
                 if (ReferenceEquals(_hookThread, Thread.CurrentThread))
                 {
-                    _hookHandle = IntPtr.Zero;
                     _hookDispatcher = null;
                     _hookThread = null;
                     _lastWindow = IntPtr.Zero;

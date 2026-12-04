@@ -162,8 +162,6 @@ internal sealed class AutoRunStateMachine : IInputCommandGuard
         lock (_autoRunLock) _macroReserved = false;
     }
     internal bool IsBackground => _active && _isBackground;
-    internal long ConfigurationGeneration => Volatile.Read(ref _configurationGeneration);
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal PhysicalEvent ObservePhysicalEvent(int vkCode, bool isKeyDown, bool isKeyUp)
     {

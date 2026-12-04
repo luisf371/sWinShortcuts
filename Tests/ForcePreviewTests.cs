@@ -577,11 +577,19 @@ public sealed class ForcePreviewTests
         Profile GameProfile,
         ColorProfileToastService Toast)
     {
-        public int LastBrightness =>
-            Color.AppliedProfiles.Count > 0 ? Color.AppliedProfiles[^1].Profile.Brightness : -1;
+        public int LastBrightness
+        {
+            get
+            {
+                lock (Color.AppliedProfiles)
+                    return Color.AppliedProfiles.Count > 0 ? Color.AppliedProfiles[^1].Profile.Brightness : -1;
+            }
+        }
 
-        public int CountAtBrightness(int brightness) =>
-            Color.AppliedProfiles.Count(p => p.Profile.Brightness == brightness);
+        public int CountAtBrightness(int brightness)
+        {
+            lock (Color.AppliedProfiles) return Color.AppliedProfiles.Count(p => p.Profile.Brightness == brightness);
+        }
     }
 
     private static async Task<ServiceHarness> CreateServiceHarness(Profile gameProfile, bool globalSecondary = false)

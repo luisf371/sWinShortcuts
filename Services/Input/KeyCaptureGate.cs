@@ -7,8 +7,8 @@ namespace sWinShortcuts.Services.Input;
 /// <summary>
 /// Hook-thread, allocation-free owner of a running keybind capture. While capturing, every physical key down
 /// is swallowed and forwarded to the sink; only keys whose down was swallowed have their up swallowed. Keys
-/// already held when the capture begins are snapshotted: Windows saw their down, so their auto-repeat downs are
-/// swallowed without being owned or forwarded, and their up passes through. The capture ends as soon as the sink
+/// already held when the capture begins are snapshotted. Their repeats are swallowed, and their up passes through
+/// the gate so it can reach whoever handled their down. The capture ends as soon as the sink
 /// finishes; a still-held owned key's up then passes through as a lone up. An idle limit (nothing pressed) and
 /// a hard limit fail open, so a capture always ends.
 /// </summary>
@@ -21,7 +21,7 @@ internal sealed class KeyCaptureGate
     internal static readonly long HardLimitTicks = (long)(HardLimit.TotalSeconds * Stopwatch.Frequency);
 
     private readonly bool[] _ownedDown = new bool[256];
-    // Down before Begin: Windows already has their down, so the gate must never take ownership of their up.
+    // Keys held before Begin keep their original release pairing.
     private readonly bool[] _preheldDown = new bool[256];
     private long _idleDeadline;
     private long _hardDeadline;
@@ -33,7 +33,7 @@ internal sealed class KeyCaptureGate
 
     /// <summary>
     /// Starts a capture. <paramref name="isKeyDown"/> reports the keys already held (asked once per virtual key,
-    /// off the hot path); their releases pass through to Windows.
+    /// off the hot path). Their releases pass through the gate.
     /// </summary>
     public void Begin(IKeyCaptureSink sink, long now, Func<int, bool>? isKeyDown = null)
     {
@@ -43,7 +43,7 @@ internal sealed class KeyCaptureGate
         {
             for (var vk = 1; vk < 256; vk++)
             {
-                _preheldDown[vk] = isKeyDown(vk);
+                _preheldDown[vk] = !KeyChordAccumulator.IsMomentaryKey(vk) && isKeyDown(vk);
             }
         }
 
@@ -77,8 +77,7 @@ internal sealed class KeyCaptureGate
         {
             if (_preheldDown[vk])
             {
-                // Auto-repeat of a key held before the capture: keep it from the features, but never own it, or
-                // its up would be swallowed after Windows saw its down (a stuck key).
+                // Keep repeats out of capture without taking ownership of the release.
                 return true;
             }
 
@@ -93,8 +92,7 @@ internal sealed class KeyCaptureGate
         }
         else
         {
-            // Held before the capture (or never seen): Windows saw its down, so it must see its up. A later
-            // press of the same key is a fresh press.
+            // Leave the release with whoever handled the press. The next press is fresh.
             _preheldDown[vk] = false;
             return false;
         }

@@ -26,7 +26,8 @@ internal sealed class InputFeatureHarness : IInputCommandGuard, IDisposable
     internal InputFeatureHarness(ILoggerService logger, IInputSender inputSender)
     {
         _runtime = new InputRuntimeState(_foregroundTransport);
-        _executor = new InputExecutor(_runtime, inputSender, logger);
+        // A 2x Normal release tap waits while Windows reports its key held, so tests must not read the real keyboard.
+        _executor = new InputExecutor(_runtime, inputSender, logger, keyState: _ => false);
         var transport = new NativeAutoRunTransport();
         _autoRun = new AutoRunStateMachine(_runtime, _executor, _random, logger, transport);
         _antiAfk = new AntiAfkStateMachine(_runtime, _autoRun, _random, logger, transport);

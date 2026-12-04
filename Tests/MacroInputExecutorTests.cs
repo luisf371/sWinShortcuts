@@ -335,14 +335,18 @@ public sealed class MacroInputExecutorTests
         var physical = new PhysicalState();
         var sender = new RecordingInputSender
         {
-            KeyResult = (_, down, _) => down || (throws ? throw new InvalidOperationException("UP failed") : false)
+            // The takeover lands before the worker's idle retry can send the release again.
+            KeyResult = (_, down, _) =>
+            {
+                if (down) return true;
+                physical.SetKey(Key.A, isDown: true, takeover: true);
+                return throws ? throw new InvalidOperationException("UP failed") : false;
+            }
         };
         using var executor = Create(sender, physical);
         Assert.True(await Send(executor, Reserve()));
         Assert.True(await Send(executor, MacroKey(Key.A, true)));
         Assert.False(await Send(executor, MacroKey(Key.A, false)));
-        Assert.True(executor.IsMacroKeyOwned(KeyInteropUtilities.ToVirtualKey(Key.A)));
-        physical.SetKey(Key.A, isDown: true, takeover: true);
         Assert.True(await Send(executor, Cleanup()));
         Assert.False(executor.IsMacroKeyOwned(KeyInteropUtilities.ToVirtualKey(Key.A)));
         Assert.Single(sender.KeyReleases);
@@ -458,7 +462,13 @@ public sealed class MacroInputExecutorTests
         var physical = new PhysicalState();
         var sender = new RecordingInputSender
         {
-            MouseResult = (_, down, _) => down ? true : throw new InvalidOperationException("UP failed")
+            // The takeover lands before the worker's idle retry can send the release again.
+            MouseResult = (_, down, _) =>
+            {
+                if (down) return true;
+                physical.SetMouse(MouseButton.Right, isDown: true, takeover: true);
+                throw new InvalidOperationException("UP failed");
+            }
         };
         using var executor = Create(sender, physical);
         Assert.True(await Send(executor, Reserve()));
@@ -466,9 +476,9 @@ public sealed class MacroInputExecutorTests
             HoldOwner: InputHoldOwner.Macro, Token: 1, Button: MouseButton.Right);
         Assert.True(await Send(executor, command));
         Assert.False(await Send(executor, command with { IsDown = false }));
-        Assert.True(executor.IsMacroMouseOwned(MouseButton.Right));
-        physical.SetMouse(MouseButton.Right, isDown: true, takeover: true);
         Assert.True(await Send(executor, Cleanup()));
+        // The final drain retries any leftover release, so a retry that lost its macro owner sends a third edge.
+        Assert.True(executor.StopAndDrain());
         Assert.Equal(2, sender.MouseTransitions.Count);
     }
 

@@ -320,6 +320,17 @@ internal sealed class RapidFireStateMachine : IDisposable
 
     internal void FireTimerForTesting()
     {
+        // HandleLeftButton arms the press on a timer worker under the callback lock. Let a pending arm finish,
+        // or the forced fire below races it and can lose its fast-forward to the worker's fresh deadline.
+        SpinWait.SpinUntil(() =>
+        {
+            var requested = Volatile.Read(ref _requestedPressGeneration);
+            return requested != Volatile.Read(ref _generation) || requested == Volatile.Read(ref _timerGeneration) ||
+                _ownerProfile is not { } owner || !IsCurrent(requested, owner, Volatile.Read(ref _foregroundGeneration));
+        }, TimeSpan.FromSeconds(2));
+        // An arm holds the lock for microseconds. A click can hold it for seconds, and some tests fire during one.
+        if (_timerCallbackLock.TryEnter(TimeSpan.FromMilliseconds(200))) _timerCallbackLock.Exit();
+
         if (Volatile.Read(ref _requestedPressGeneration) != Volatile.Read(ref _timerGeneration))
         {
             OnTimerFired();

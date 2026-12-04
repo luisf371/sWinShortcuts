@@ -136,10 +136,8 @@ public sealed class PersistenceReviewTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task SaveIni_FailsAfterStartupApply_ReportsFailedCompensation(bool throws)
+    [Fact]
+    public async Task SaveSettings_IniSaveFails_DoesNotApplyStartup()
     {
         var root = Path.Combine(Path.GetTempPath(), "sWinShortcuts-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -147,16 +145,47 @@ public sealed class PersistenceReviewTests
         {
             var path = Path.Combine(root, "settings.ini");
             Directory.CreateDirectory(path); // A directory cannot be replaced by the INI file.
-            var startup = new FailedStartupRestoration(throws);
+            var startup = new FailedStartupApply(throws: false);
             var snapshot = new IniDocument();
-            snapshot.SetValue("App", "StartWithWindows", "false");
+            snapshot.SetValue("App", "StartMinimized", "true");
 
-            var error = await SettingsWindow.SaveIniAsync(path, snapshot, startup,
-                restoreStartup: true, baselineStartup: true, baselineAdmin: true);
+            var (error, warning) = await SettingsWindow.SaveSettingsAsync(path, snapshot, startup, new(false, false));
 
             Assert.NotNull(error);
-            Assert.Contains("Startup restoration failed: restoration denied", error);
-            Assert.Equal([(true, true)], startup.Calls);
+            Assert.Null(warning);
+            Assert.Empty(startup.Calls);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SaveSettings_StartupApplyFails_PreferencesWereAlreadyWritten(bool throws)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "sWinShortcuts-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var path = Path.Combine(root, "settings.ini");
+            var existing = new IniDocument();
+            existing.SetValue("App", "StartWithWindows", "true");
+            existing.SetValue("App", "StartAsAdmin", "true");
+            existing.Save(path);
+            var snapshot = new IniDocument();
+            snapshot.SetValue("App", "StartMinimized", "true");
+            var startup = new FailedStartupApply(throws,
+                () => Assert.Equal("true", IniDocument.Load(path).GetValue("App", "StartMinimized")));
+
+            var (error, warning) = await SettingsWindow.SaveSettingsAsync(path, snapshot, startup, new(false, false));
+
+            Assert.Null(error);
+            Assert.Equal("startup denied", warning);
+            Assert.Equal([(false, false)], startup.Calls);
+            var saved = IniDocument.Load(path);
+            Assert.Equal("true", saved.GetValue("App", "StartMinimized"));
+            Assert.Equal("true", saved.GetValue("App", "StartWithWindows"));
+            Assert.Equal("true", saved.GetValue("App", "StartAsAdmin"));
         }
         finally { Directory.Delete(root, recursive: true); }
     }
@@ -306,15 +335,16 @@ public sealed class PersistenceReviewTests
         }
     }
 
-    private sealed class FailedStartupRestoration(bool throws) : IStartupService
+    private sealed class FailedStartupApply(bool throws, Action? onApply = null) : IStartupService
     {
         public List<(bool, bool)> Calls { get; } = [];
         public StartupState GetState() => new(true, true);
         public bool Apply(bool startWithWindows, bool startAsAdmin, out string? errorMessage)
         {
             Calls.Add((startWithWindows, startAsAdmin));
-            if (throws) throw new IOException("restoration denied");
-            errorMessage = "restoration denied";
+            onApply?.Invoke();
+            if (throws) throw new IOException("startup denied");
+            errorMessage = "startup denied";
             return false;
         }
     }

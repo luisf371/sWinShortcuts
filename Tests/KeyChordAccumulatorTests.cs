@@ -21,9 +21,10 @@ public sealed class KeyChordAccumulatorTests
     private const int VK_PROCESSKEY = 0xE5;
 
     [Fact]
-    public void OnKeyDown_PauseWithoutKeyUp_FinishesCapture()
+    public void OnKeyDown_PauseReportedHeld_FinishesCapture()
     {
-        var accumulator = Started();
+        var accumulator = new KeyChordAccumulator();
+        accumulator.Begin([VK_PAUSE]);
 
         Assert.Equal(KeyCaptureStatus.Finished, accumulator.OnKeyDown(VK_PAUSE));
         Assert.Equal(KeyChordResult.Completed(KeyChord.FromKey(Key.Pause)), accumulator.Result);

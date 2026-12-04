@@ -175,11 +175,12 @@ public sealed class KeyCaptureGateTests
     }
 
     [Fact]
-    public void TryHandle_PauseDown_CompletesWithoutWaitingForUp()
+    public void TryHandle_PauseReportedHeld_CompletesWithoutWaitingForUp()
     {
         const int VK_PAUSE = 0x13;
         var sink = new AccumulatorSink(preheldVks: []);
-        var gate = Begun(sink);
+        var gate = new KeyCaptureGate();
+        gate.Begin(sink, now: 0, vk => vk == VK_PAUSE);
 
         Assert.True(gate.TryHandle(VK_PAUSE, isDown: true, isUp: false, now: 1));
 
@@ -245,6 +246,53 @@ public sealed class KeyCaptureGateTests
 
         Assert.False(service.TryBeginKeyCapture(new RecordingSink()));
         Assert.False(GateOf(service).IsActive);
+    }
+
+    [Fact]
+    public async Task TryBeginKeyCapture_PreheldSuppressedCaps_LeavesReleaseWithRemap()
+    {
+        const int caps = 0x14;
+        var sender = new RecordingInputSender();
+        using var service = InputHookServiceTestExtensions.CreateWithFakeForeground(new NullLoggerService(), sender);
+        service.StartInputExecutorForTesting();
+        var windows = sWinShortcuts.Factories.ProfileFactory.CreateWindowsProfile();
+        windows.CapsLock.IsEnabled = true;
+        windows.CapsLock.Mode = CapsLockMode.Normal;
+        windows.CapsLock.IsRemapEnabled = true;
+        windows.CapsLock.RemapTarget = Key.LeftShift;
+        service.SetWindowsProfile(windows);
+        Assert.True(service.DispatchDecodedKeyboardEvent(caps, isKeyDown: true, isKeyUp: false));
+
+        var sink = new RecordingSink();
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var handle = typeof(InputHookService).GetField("_keyboardHookHandle", fields)!;
+        var dispatcher = typeof(InputHookService).GetField("_hookDispatcher", fields)!;
+        // The fake only satisfies capture admission. Restore both fields before service shutdown.
+        handle.SetValue(service, new IntPtr(1));
+        dispatcher.SetValue(service, System.Windows.Threading.Dispatcher.CurrentDispatcher);
+        try
+        {
+            Assert.True(service.TryBeginKeyCapture(sink));
+        }
+        finally
+        {
+            handle.SetValue(service, IntPtr.Zero);
+            dispatcher.SetValue(service, null);
+        }
+
+        var gate = GateOf(service);
+        var now = Stopwatch.GetTimestamp();
+        Assert.True(gate.TryHandle(caps, isDown: true, isUp: false, now));
+        Assert.False(gate.TryHandle(caps, isDown: false, isUp: true, now));
+        Assert.True(service.DispatchDecodedKeyboardEvent(caps, isKeyDown: false, isKeyUp: true));
+        Assert.Empty(sink.Edges);
+        Assert.True(await service.EnqueueDummyForTesting().WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.Equal(new[] { (Key.LeftShift, true), (Key.LeftShift, false) },
+            sender.Transitions.Select(edge => (edge.Key, edge.IsDown)));
+
+        Assert.True(gate.TryHandle(caps, isDown: true, isUp: false, now));
+        Assert.True(gate.TryHandle(caps, isDown: false, isUp: true, now));
+        Assert.Equal(new[] { (caps, true), (caps, false) }, sink.Edges);
     }
 
     [Fact]

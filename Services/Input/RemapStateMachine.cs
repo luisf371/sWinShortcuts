@@ -438,24 +438,21 @@ internal sealed class RemapStateMachine : IInputCommandGuard
             }
         }
 
-        var generation = Volatile.Read(ref _capsConfigurationGeneration);
-        var settings = GetEffectiveCapsLockSettings();
-        var foregroundGeneration = ReferenceEquals(settings, _runtime.ActiveProfile?.CapsLock)
-            ? _runtime.ActiveProfileGeneration
-            : 0;
-
+        long generation;
+        CapsLockSettings? settings;
+        long foregroundGeneration;
         bool suppressDown;
         bool initialPress;
         lock (_capsLock)
         {
+            generation = _capsConfigurationGeneration;
+            settings = GetEffectiveCapsLockSettings();
+            foregroundGeneration = ReferenceEquals(settings, _runtime.ActiveProfile?.CapsLock)
+                ? _runtime.ActiveProfileGeneration
+                : 0;
             initialPress = !_capsPhysicallyDown;
             if (initialPress)
             {
-                if (generation != Volatile.Read(ref _capsConfigurationGeneration))
-                {
-                    Log("Caps Lock: Caps down passed through; input state was released during the press");
-                    return false;
-                }
                 _capsPhysicallyDown = true;
                 _capsPressTick = Stopwatch.GetTimestamp();
                 _capsDownSuppressed = settings is { IsEnabled: true } &&

@@ -194,12 +194,45 @@ public sealed class InputExecutorTests
     }
 
     [Fact]
+    public async Task PairedReleaseTap_PhysicalKeyTakesOverFailedRelease_WaitsForPhysicalUp()
+    {
+        var physicalDown = false;
+        var upAttempts = 0;
+        var sender = new RecordingInputSender
+        {
+            KeyResult = (_, down, _) =>
+            {
+                if (down || ++upAttempts != 1) return true;
+                Volatile.Write(ref physicalDown, true);
+                return false;
+            }
+        };
+        using var executor = new InputExecutor(RunningRuntime(), sender, new NullLoggerService(),
+            clock: () => 0, keyState: _ => Volatile.Read(ref physicalDown));
+        executor.Start();
+        var first = Completion();
+        var second = Completion();
+        var tap = new InputCommand(Key.A, IsDown: true, Kind: InputCommandKind.KeyTap, TapPairToken: 1);
+
+        Assert.True(executor.Enqueue(tap with { Completion = first }));
+        Assert.False(await first.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.True(executor.Enqueue(tap with { RequireTapPairToken = true, Completion = second }));
+        Assert.True(await EnqueueFence(executor));
+
+        Assert.Single(sender.Transitions, edge => edge.IsDown);
+        Assert.False(second.Task.IsCompleted);
+        Volatile.Write(ref physicalDown, false);
+        Assert.True(await second.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(new[] { true, false }, sender.Transitions.TakeLast(2).Select(edge => edge.IsDown));
+    }
+
+    [Fact]
     public void CapsDoubleNormal_DisposePublishedWhileInitialDownBlocked_CompletesSecondTap()
     {
         var profile = DoubleNormalProfile();
         var runtime = RunningRuntime(profile);
         var sender = new RecordingInputSender(blockFirstDown: true);
-        using var executor = new InputExecutor(runtime, sender, new NullLoggerService());
+        using var executor = new InputExecutor(runtime, sender, new NullLoggerService(), keyState: _ => false);
         using var random = new ThreadLocal<Random>(() => new Random(1));
         var remaps = new RemapStateMachine(runtime, executor, random, new NullLoggerService());
         executor.Start();

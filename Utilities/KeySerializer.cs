@@ -19,7 +19,7 @@ public static class KeySerializer
         }
 
         var trimmed = value.Trim();
-        if (trimmed.Equals("None", StringComparison.OrdinalIgnoreCase))
+        if (trimmed.Contains(',') || trimmed.Equals("None", StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }

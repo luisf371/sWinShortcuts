@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Windows.Input;
 using sWinShortcuts.Models;
 using sWinShortcuts.Services.Input;
@@ -162,6 +163,36 @@ public sealed class RemapStateMachineTests
 
         Assert.True(Handle(remaps, Key.NumPad1, isDown: false));
         Assert.False(Handle(remaps, Key.NumPad1, isDown: false));
+    }
+
+    [Fact]
+    public void CapsDown_StateReleasedBeforePressLock_StillHonorsGlobalDisable()
+    {
+        using var random = new ThreadLocal<Random>(() => new Random(1));
+        var remaps = new RemapStateMachine(RunningRuntime(), new RecordingInputQueue(), random, new NullLoggerService());
+        var windows = sWinShortcuts.Factories.ProfileFactory.CreateWindowsProfile();
+        windows.CapsLock.IsEnabled = true;
+        windows.CapsLock.Mode = CapsLockMode.Disabled;
+        remaps.SetWindowsProfile(windows);
+        var capsLock = typeof(RemapStateMachine).GetField("_capsLock", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(remaps)!;
+        var caps = Vk(Key.CapsLock);
+        var suppressedDown = false;
+        var press = new Thread(() => suppressedDown =
+            remaps.HandleKeyboardEvent(caps, isKeyDown: true, isKeyUp: false, rightButtonPressed: false))
+        {
+            IsBackground = true
+        };
+        lock (capsLock)
+        {
+            press.Start();
+            Assert.True(SpinWait.SpinUntil(() => press.ThreadState.HasFlag(ThreadState.WaitSleepJoin), TimeSpan.FromSeconds(3)));
+            remaps.ReleaseCapsStateOnly(preservePhysicalPairing: true);
+        }
+
+        Assert.True(press.Join(TimeSpan.FromSeconds(3)));
+        Assert.True(suppressedDown);
+        Assert.True(Handle(remaps, Key.CapsLock, isDown: false));
     }
 
     private static Profile CombinedProfile(params CombinedMappingEntry[] mappings)

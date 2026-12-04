@@ -76,4 +76,18 @@ public sealed class InputTriggerTests
         Assert.Equal(InputTrigger.None, InputTriggerSerializer.Deserialize("Key:NotAKey"));
         Assert.Equal(InputTrigger.None, InputTriggerSerializer.Deserialize("None"));
     }
+
+    [Fact]
+    public void Deserialize_CommaSeparatedKeyNames_ReturnsNull()
+    {
+        Assert.Null(KeySerializer.Deserialize("A,B"));
+    }
+
+    [Theory]
+    [InlineData("Key:A,B")]
+    [InlineData("Mouse:Left,Right")]
+    public void Deserialize_CommaSeparatedTriggerNames_ReturnsNone(string value)
+    {
+        Assert.Equal(InputTrigger.None, InputTriggerSerializer.Deserialize(value));
+    }
 }

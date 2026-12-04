@@ -103,14 +103,19 @@ internal static class NativeMethods
 
     internal const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     internal const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    internal const int VK_RETURN = 0x0D;
     internal const int VK_CAPITAL = 0x14;
+    internal const int VK_PRIOR = 0x21;
+    internal const int VK_DOWN = 0x28;
+    internal const int VK_INSERT = 0x2D;
+    internal const int VK_DELETE = 0x2E;
     internal const int VK_LBUTTON = 0x01;
     internal const int VK_RBUTTON = 0x02;
-    // dwExtraInfo ownership tags for our own SendInput events: two distinct nonzero values chosen once
-    // per process, so a second instance or another tool cannot share fixed constants with us. These
-    // mark ownership only; the OS injected flag is what proves an event is synthetic.
+    // Our SendInput tags use a random base for each process.
+    // The OS injected flag proves that an event is synthetic.
     internal static readonly IntPtr INPUT_IGNORE = new(Random.Shared.Next(1, int.MaxValue / 2) * 2);
     internal static readonly IntPtr INPUT_MACRO_RELEASE = INPUT_IGNORE + 1;
+    internal static readonly IntPtr INPUT_RETRY_RELEASE = INPUT_IGNORE + 2;
     internal static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new(-4);
 
     // P9: GetAsyncKeyState reports PHYSICAL mouse buttons, unlike the LL hook's WM_RBUTTONDOWN which

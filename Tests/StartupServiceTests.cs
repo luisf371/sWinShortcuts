@@ -1,6 +1,8 @@
+using Microsoft.Win32;
 using sWinShortcuts.Services;
 using System.Security.Principal;
 using Xunit;
+using RunValue = sWinShortcuts.Services.StartupService.RunValue;
 
 namespace Tests;
 
@@ -8,6 +10,7 @@ public sealed class StartupServiceTests
 {
     private const int Missing = unchecked((int)0x80070002);
     private const int Denied = unchecked((int)0x80070005);
+    private static readonly RunValue NormalRun = new("sWinShortcuts.exe", RegistryValueKind.String);
     private static string OwnedTaskXml
     {
         get
@@ -191,6 +194,25 @@ public sealed class StartupServiceTests
     }
 
     [Fact]
+    public void Apply_RunRemovalMutatesThenThrows_RestoresOriginalCommandAndKind()
+    {
+        var previousRun = new RunValue(@"""%LOCALAPPDATA%\Old folder\sWinShortcuts.exe"" --minimized",
+            RegistryValueKind.ExpandString);
+        var host = new MutableStartupHost
+        {
+            TaskPresent = true,
+            RunEntry = previousRun,
+            FailNextWrite = true,
+            MutateBeforeFailure = true
+        };
+
+        Assert.False(host.Create().Apply(true, true, out var error));
+        Assert.Contains("restored", error);
+        Assert.True(host.TaskPresent);
+        Assert.Equal(previousRun, host.RunEntry);
+    }
+
+    [Fact]
     public void Apply_RegistryStateUnknown_DoesNotMutateTask()
     {
         var host = new FakeStartupHost { QueryExit = 0, ReadThrows = true };
@@ -202,21 +224,26 @@ public sealed class StartupServiceTests
     private sealed class MutableStartupHost
     {
         internal bool TaskPresent { get; set; }
-        internal bool RunEnabled { get; set; }
+        internal RunValue? RunEntry { get; set; }
+        internal bool RunEnabled
+        {
+            get => RunEntry is not null;
+            set => RunEntry = value ? NormalRun : null;
+        }
         internal bool FailCreate { get; init; }
         internal bool FailNextWrite { get; set; }
         internal bool MutateBeforeFailure { get; init; }
         internal List<string> Commands { get; } = [];
 
-        internal StartupService Create() => new(Run, () => RunEnabled, enabled =>
+        internal StartupService Create() => new(Run, () => RunEntry, value =>
         {
             if (FailNextWrite)
             {
                 FailNextWrite = false;
-                if (MutateBeforeFailure) RunEnabled = enabled;
+                if (MutateBeforeFailure) RunEntry = value;
                 throw new UnauthorizedAccessException("registry unavailable");
             }
-            RunEnabled = enabled;
+            RunEntry = value;
         });
 
         private bool Run(string arguments, int timeoutMs, out int exitCode, out string stdout, out string stderr)
@@ -256,12 +283,12 @@ public sealed class StartupServiceTests
         internal List<string> Events { get; } = [];
 
         internal StartupService Create() => new(Run,
-            () => ReadThrows ? throw new UnauthorizedAccessException("registry unavailable") : RunEnabled,
-            enabled =>
+            () => ReadThrows ? throw new UnauthorizedAccessException("registry unavailable") : RunEnabled ? NormalRun : null,
+            value =>
             {
                 if (WriteThrows) throw new UnauthorizedAccessException("registry unavailable");
-                Writes.Add(enabled);
-                Events.Add(enabled ? "enable" : "disable");
+                Writes.Add(value is not null);
+                Events.Add(value is not null ? "enable" : "disable");
             });
 
         private bool Run(string arguments, int timeoutMs, out int exitCode, out string stdout, out string stderr)

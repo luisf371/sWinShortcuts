@@ -31,7 +31,7 @@ public static class IniExtensions
     public static bool TryGetKey(this IniDocument doc, string section, string key, out Key result)
     {
         result = Key.None;
-        if (!doc.TryGetSourceValue(section, key, out var value) || string.IsNullOrWhiteSpace(value) || value.Contains(','))
+        if (!doc.TryGetSourceValue(section, key, out var value) || string.IsNullOrWhiteSpace(value))
         {
             return false;
         }

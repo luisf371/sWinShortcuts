@@ -12,6 +12,7 @@ public sealed class SettingsWindowStartupLogicTests
     public void ShouldApplyStartup_UnchangedOptions_ReturnsFalse()
     {
         Assert.False(SettingsWindow.ShouldApplyStartup(
+            startupLoaded: true,
             currentStartWithWindows: true,
             currentStartAsAdmin: true,
             baselineStartWithWindows: true,
@@ -22,6 +23,7 @@ public sealed class SettingsWindowStartupLogicTests
     public void ShouldApplyStartup_StartWithWindowsChanged_ReturnsTrue()
     {
         Assert.True(SettingsWindow.ShouldApplyStartup(
+            startupLoaded: true,
             currentStartWithWindows: false,
             currentStartAsAdmin: true,
             baselineStartWithWindows: true,
@@ -32,6 +34,7 @@ public sealed class SettingsWindowStartupLogicTests
     public void ShouldApplyStartup_StartAsAdminChanged_ReturnsTrue()
     {
         Assert.True(SettingsWindow.ShouldApplyStartup(
+            startupLoaded: true,
             currentStartWithWindows: true,
             currentStartAsAdmin: false,
             baselineStartWithWindows: true,
@@ -46,9 +49,21 @@ public sealed class SettingsWindowStartupLogicTests
         // save must SKIP the apply — the previous unconditional Apply(true, false) always failed
         // Access-Denied on the leftover HIGHEST task and warned on every unrelated save.
         Assert.False(SettingsWindow.ShouldApplyStartup(
+            startupLoaded: true,
             currentStartWithWindows: true,
             currentStartAsAdmin: false,
             baselineStartWithWindows: true,
+            baselineStartAsAdmin: false));
+    }
+
+    [Fact]
+    public void ShouldApplyStartup_UnknownStartupState_ReturnsFalse()
+    {
+        Assert.False(SettingsWindow.ShouldApplyStartup(
+            startupLoaded: false,
+            currentStartWithWindows: true,
+            currentStartAsAdmin: true,
+            baselineStartWithWindows: false,
             baselineStartAsAdmin: false));
     }
 }
